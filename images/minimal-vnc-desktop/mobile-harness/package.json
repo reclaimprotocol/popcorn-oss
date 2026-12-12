@@ -23,12 +23,15 @@
     "compare": "node src/cli.mjs compare"
   },
   "devDependencies": {
-    "appium": "3.6.0",
+    "appium": "3.9.1",
     "pixelmatch": "^7.1.0",
     "pngjs": "^7.0.0",
-    "webdriverio": "9.29.1"
+    "webdriverio": "9.32.0"
   },
   "overrides": {
-    "minimatch@>=7.4.0 <11.0.8": "11.0.12"
+    "minimatch@>=7.4.0 <11.0.8": "11.0.12",
+    "glob": "14.0.9",
+    "css-what": "8.1.0",
+    "ws": "^8.23.2"
   }
 }
