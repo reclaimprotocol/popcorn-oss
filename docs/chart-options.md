@@ -300,6 +300,8 @@ consume Agones host ports and have no values switches.
 | `browserRuntimeAttestorImage` | OSS attestor `:latest` | Attestor image. |
 | `imagePrepuller.enabled` | `false` | Deploy a DaemonSet that warms browser and extension images. |
 | `imagePrepuller.imagePullPolicy` | `IfNotPresent` | Pre-puller image policy. |
+| `imagePrepuller.maxUnavailable` | `100%` | Pre-puller DaemonSet rollout width. The containers only sleep, so the default updates every node at once. |
+| `imagePrepuller.syncWave` | `"-1"` | Argo CD sync wave for the pre-puller, so Argo CD waits for new images on every node before updating the Fleet. `""` omits it. |
 | `imagePrepuller.nodeSelector` / `imagePrepuller.tolerations` / `imagePrepuller.affinity` | empty | Pre-puller scheduling. |
 | `imagePrepuller.resources.requests.cpu` / `imagePrepuller.resources.requests.memory` | `10m` / `32Mi` | Pre-puller requests. |
 | `imagePrepuller.resources.limits.cpu` / `imagePrepuller.resources.limits.memory` | `50m` / `128Mi` | Pre-puller limits. |

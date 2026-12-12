@@ -7,7 +7,22 @@ metadata:
   labels:
     app.kubernetes.io/name: browser-image-prepuller
     app.kubernetes.io/part-of: browser-fleet
+{{- $syncWave := "" }}
+{{- if not (kindIs "invalid" .Values.imagePrepuller.syncWave) }}
+{{- $syncWave = toString .Values.imagePrepuller.syncWave }}
+{{- end }}
+{{- if $syncWave }}
+{{- if not (regexMatch "^-?[0-9]+$" $syncWave) }}
+{{- fail "imagePrepuller.syncWave must be an integer Argo CD sync wave, or empty" }}
+{{- end }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ $syncWave | quote }}
+{{- end }}
 spec:
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: {{ .Values.imagePrepuller.maxUnavailable | default "100%" }}
   selector:
     matchLabels:
       app.kubernetes.io/name: browser-image-prepuller

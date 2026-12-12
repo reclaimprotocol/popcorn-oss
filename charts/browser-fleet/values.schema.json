@@ -67,6 +67,8 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "imagePullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] },
+        "maxUnavailable": { "type": ["string", "integer"] },
+        "syncWave": { "type": ["string", "integer", "null"], "pattern": "^(-?[0-9]+)?$" },
         "nodeSelector": { "type": "object" },
         "tolerations": { "type": "array" },
         "affinity": { "type": "object" },
