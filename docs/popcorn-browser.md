@@ -230,6 +230,15 @@ NetworkPolicy.
 `imagePrepuller.enabled=true` creates a DaemonSet on selected browser nodes to
 pull the browser and enabled extension images before allocation.
 
+Under Argo CD, the DaemonSet carries sync wave `-1` (`imagePrepuller.syncWave`)
+and updates every node at once (`imagePrepuller.maxUnavailable: 100%`). Argo CD
+therefore waits until each node has the new images before it changes the Fleet,
+so a rollout's new GameServers start from a warm cache instead of pulling cold
+while the old GameServerSet's Ready buffer is used up. If a node cannot pull an
+image, the Fleet update waits and the current GameServers keep serving. The
+attestor image has no shell for the pre-puller's sleep command, so it is still
+pulled at GameServer start.
+
 ### Attestor
 
 `browserRuntimeAttestor.enabled=true` adds the attestor sidecar and requests the

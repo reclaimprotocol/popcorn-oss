@@ -264,6 +264,24 @@ jobs:
             fi
           done
 
+          # The pre-puller must land before the Fleet under Argo CD (sync wave
+          # -1 vs the Fleet's 0) and warm every node at once, so a rollout's
+          # new GameServers never start from a cold image cache.
+          helm template browser-fleet-prepull charts/browser-fleet \
+            --values examples/helm/browser-fleet-values.yaml \
+            --set imagePrepuller.enabled=true \
+            > /tmp/browser-fleet-prepull.yaml
+          grep -Fq 'argocd.argoproj.io/sync-wave: "-1"' /tmp/browser-fleet-prepull.yaml
+          grep -A3 'updateStrategy:' /tmp/browser-fleet-prepull.yaml \
+            | grep -q 'maxUnavailable: 100%'
+          if helm template browser-fleet charts/browser-fleet \
+            --values examples/helm/browser-fleet-values.yaml \
+            --set imagePrepuller.enabled=true \
+            --set imagePrepuller.syncWave=late >/dev/null 2>&1; then
+            echo 'A non-integer imagePrepuller.syncWave must be rejected' >&2
+            exit 1
+          fi
+
           helm template browser-fleet-reclaim charts/browser-fleet \
             --set browserPolicy.variant=reclaim-portal \
             > /tmp/browser-fleet-reclaim.yaml
