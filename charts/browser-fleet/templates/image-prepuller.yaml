@@ -32,6 +32,8 @@ spec:
         app.kubernetes.io/name: browser-image-prepuller
         app.kubernetes.io/part-of: browser-fleet
     spec:
+      # sleep as PID 1 ignores SIGTERM
+      terminationGracePeriodSeconds: 1
 {{- with .Values.runtimeClassName }}
       runtimeClassName: {{ . | quote }}
 {{- end }}

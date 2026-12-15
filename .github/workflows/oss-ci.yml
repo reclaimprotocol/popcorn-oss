@@ -281,6 +281,15 @@ jobs:
             echo 'A non-integer imagePrepuller.syncWave must be rejected' >&2
             exit 1
           fi
+          for value in 0 0% 101% abc; do
+            if helm template browser-fleet charts/browser-fleet \
+              --values examples/helm/browser-fleet-values.yaml \
+              --set imagePrepuller.enabled=true \
+              --set "imagePrepuller.maxUnavailable=$value" >/dev/null 2>&1; then
+              echo "imagePrepuller.maxUnavailable=$value must be rejected" >&2
+              exit 1
+            fi
+          done
 
           helm template browser-fleet-reclaim charts/browser-fleet \
             --set browserPolicy.variant=reclaim-portal \

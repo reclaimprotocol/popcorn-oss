@@ -239,6 +239,9 @@ image, the Fleet update waits and the current GameServers keep serving. The
 attestor image has no shell for the pre-puller's sleep command, so it is still
 pulled at GameServer start.
 
+A waiting sync also blocks newer commits, including a revert. Terminate it to
+recover, or set `controller.sync.timeout.seconds` with `syncPolicy.retry.limit: 0`.
+
 ### Attestor
 
 `browserRuntimeAttestor.enabled=true` adds the attestor sidecar and requests the
