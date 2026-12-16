@@ -748,6 +748,17 @@ func (h *cdpHandler) proxyWebsocket(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprintf(rw, "Upgrade: websocket\r\n")
 	_, _ = fmt.Fprintf(rw, "Connection: Upgrade\r\n")
 	_, _ = fmt.Fprintf(rw, "Sec-WebSocket-Accept: %s\r\n", websocketAccept(key))
+	var extensions string
+	var takeover bool
+	// Only the gateway sets this prefix. Sidecars in the same pod offer
+	// compression too, but over loopback it would cost CPU and save nothing.
+	viaGateway := r.Header.Get("X-Forwarded-Prefix") != ""
+	if !h.restricted && viaGateway && cdpCompressionEnabled() {
+		extensions, takeover = negotiateDeflate(r.Header)
+	}
+	if extensions != "" {
+		_, _ = fmt.Fprintf(rw, "Sec-WebSocket-Extensions: %s\r\n", extensions)
+	}
 	_, _ = fmt.Fprint(rw, "\r\n")
 	_ = rw.Flush()
 
@@ -759,6 +770,10 @@ func (h *cdpHandler) proxyWebsocket(w http.ResponseWriter, r *http.Request) {
 		upstreamReader: upstreamReader,
 		restricted:     h.restricted,
 		allowed:        h.allowed,
+	}
+	if extensions != "" {
+		bridge.deflate = &messageDeflater{takeover: takeover}
+		bridge.inflate = &messageInflater{max: maxWSFrame}
 	}
 	if !h.restricted && runtimeShimEnabled() {
 		bridge.shim = newRuntimeShim(bridge)
@@ -967,6 +982,25 @@ type cdpBridge struct {
 	// is read: a command sent in pieces must not pass uninspected.
 	clientText   textAssembler
 	upstreamText textAssembler
+	// Set together when the client negotiated permessage-deflate.
+	deflate *messageDeflater // guarded by clientMu
+	inflate *messageInflater
+}
+
+// writeClient sends one frame to the client. Every client write goes through
+// here, so that compressed messages keep the order they were compressed in.
+func (b *cdpBridge) writeClient(opcode byte, payload []byte, fin bool) error {
+	b.clientMu.Lock()
+	defer b.clientMu.Unlock()
+	rsv1 := false
+	if b.deflate != nil && opcode < 0x8 {
+		defer b.deflate.release()
+		var err error
+		if payload, rsv1, err = b.deflate.frame(opcode, payload, fin); err != nil {
+			return err
+		}
+	}
+	return writeFrameLocked(b.client, opcode, payload, false, fin, rsv1)
 }
 
 func (b *cdpBridge) run() {
@@ -1048,7 +1082,7 @@ func (b *cdpBridge) forwardResponse(opcode byte, payload []byte, fin bool) bool 
 	if b.retained.Load() {
 		return true
 	}
-	if err := writeFrameToConn(b.client, &b.clientMu, opcode, payload, false, fin); err == nil {
+	if err := b.writeClient(opcode, payload, fin); err == nil {
 		return true
 	}
 	if b.decision == nil {
@@ -1070,22 +1104,44 @@ func (b *cdpBridge) copyClientToUpstream() {
 		if b.restricted {
 			max = maxRestrictedCDPFrame
 		}
+		rsv1 := false
+		if b.inflate != nil {
+			first, err := b.clientReader.Peek(1)
+			if err != nil {
+				return
+			}
+			rsv1 = first[0]&0x40 != 0
+		}
 		fin, opcode, payload, err := readFrameLimit(b.clientReader, max)
 		if err != nil {
 			return
+		}
+		if b.inflate != nil && opcode <= 0x2 {
+			var held bool
+			if opcode, payload, fin, held, err = b.inflate.next(rsv1, opcode, payload, fin); err != nil {
+				code := []byte{0x03, 0xEA}
+				if errors.Is(err, errInflateTooLarge) {
+					code = []byte{0x03, 0xF1}
+				}
+				_ = b.writeClient(0x8, code, true)
+				return
+			}
+			if held {
+				continue
+			}
 		}
 
 		switch opcode {
 		case 0x0, 0x1, 0x2:
 			if b.restricted && (opcode == 0x0 || opcode == 0x2 || (opcode == 0x1 && !fin)) {
-				_ = writeFrameToConn(b.client, &b.clientMu, 0x8, []byte{0x03, 0xF0}, false, true)
+				_ = b.writeClient(0x8, []byte{0x03, 0xF0}, true)
 				return
 			}
 			if b.restricted && opcode == 0x1 {
 				allowed, response := b.filterCDPCommand(payload)
 				if !allowed {
 					if len(response) > 0 {
-						_ = writeFrameToConn(b.client, &b.clientMu, 0x1, response, false, true)
+						_ = b.writeClient(0x1, response, true)
 					}
 					continue
 				}
@@ -1093,7 +1149,7 @@ func (b *cdpBridge) copyClientToUpstream() {
 			if b.shim != nil {
 				var held bool
 				if opcode, payload, fin, held, err = b.clientText.next(opcode, payload, fin); err != nil {
-					_ = writeFrameToConn(b.client, &b.clientMu, 0x8, []byte{0x03, 0xF1}, false, true)
+					_ = b.writeClient(0x8, []byte{0x03, 0xF1}, true)
 					return
 				}
 				if held || (opcode == 0x1 && !b.shim.fromClient(payload)) {
@@ -1107,10 +1163,10 @@ func (b *cdpBridge) copyClientToUpstream() {
 			_ = b.forwardClientFrame(0x8, payload, true)
 			return
 		case 0x9:
-			_ = writeFrameToConn(b.client, &b.clientMu, 0xA, payload, false, true)
+			_ = b.writeClient(0xA, payload, true)
 		case 0xA:
 		default:
-			_ = writeFrameToConn(b.client, &b.clientMu, 0x8, []byte{0x03, 0xEA}, false, true)
+			_ = b.writeClient(0x8, []byte{0x03, 0xEA}, true)
 			return
 		}
 	}
@@ -1152,7 +1208,7 @@ func (b *cdpBridge) copyUpstreamToClient() {
 			_ = writeFrameToConn(b.upstream, &b.upstreamMu, 0xA, payload, true, true)
 		case 0xA:
 		default:
-			_ = writeFrameToConn(b.client, &b.clientMu, 0x8, []byte{0x03, 0xEA}, false, true)
+			_ = b.writeClient(0x8, []byte{0x03, 0xEA}, true)
 			return
 		}
 	}
@@ -1521,10 +1577,18 @@ func (b *wsBridge) writeFrame(opcode byte, payload []byte) error {
 func writeFrameToConn(conn net.Conn, mu *sync.Mutex, opcode byte, payload []byte, masked bool, fin bool) error {
 	mu.Lock()
 	defer mu.Unlock()
+	return writeFrameLocked(conn, opcode, payload, masked, fin, false)
+}
 
+// writeFrameLocked writes one frame; the caller holds the connection's write
+// lock. rsv1 marks the first frame of a compressed message.
+func writeFrameLocked(conn net.Conn, opcode byte, payload []byte, masked, fin, rsv1 bool) error {
 	first := opcode & 0x0F
 	if fin {
 		first |= 0x80
+	}
+	if rsv1 {
+		first |= 0x40
 	}
 	header := []byte{first}
 	length := len(payload)

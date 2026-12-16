@@ -93,6 +93,25 @@ Set it per fleet through `extraBrowserRuntimeEnv`. It is off by default.
 console and error reporting separately, and `CDP_RUNTIME_SHIM_DEBUG=true` logs
 what the proxy reports.
 
+### Compressing CDP traffic
+
+With `CDP_WS_COMPRESSION=true` the full CDP proxy accepts `permessage-deflate`
+from clients that offer it. It is off by default and never applies to the
+restricted proxy. The hop from the proxy to Chromium stays uncompressed.
+
+It applies only to connections made through the gateway's `/cdp-internal` route;
+`/cdp` and `/cdp-agent` remove the client's offer. Sidecars and other clients
+that connect to the pod directly stay uncompressed, because there compression
+would cost CPU and save no public egress. A gateway client that does not offer
+compression is served as before, so check that yours does: Playwright offers it,
+Puppeteer does not.
+
+Compression costs proxy CPU and about 1 MB of memory per active connection,
+more while large responses are being sent.
+
+Update the gateway first, which changes nothing by itself, then set the
+variable on one fleet through `extraBrowserRuntimeEnv`. Unset it to roll back.
+
 ## Browser image and startup
 
 The maintained image lives under `images/minimal-vnc-desktop`. Its entrypoint

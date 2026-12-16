@@ -38,6 +38,8 @@ docker exec "$redis" redis-cli set "route:$session_id" "$upstream_ip:80" EX 120 
 docker exec "$redis" redis-cli set "route:liveview:$session_id" "$upstream_ip:80" EX 120 >/dev/null
 docker exec "$redis" redis-cli set "route:api:$session_id" "$upstream_ip:80" EX 120 >/dev/null
 docker exec "$redis" redis-cli set "route:events:$session_id" "$upstream_ip:80" EX 120 >/dev/null
+docker exec "$redis" redis-cli set "route:cdp:$session_id" "$upstream_ip:80" EX 120 >/dev/null
+docker exec "$redis" redis-cli set "route:cdp-internal:$session_id" "$upstream_ip:80" EX 120 >/dev/null
 
 token=$(cd "$pool_dir" && bun -e '
   import { Auth } from "./src/services/auth.ts";
@@ -46,6 +48,10 @@ token=$(cd "$pool_dir" && bun -e '
 internal_token=$(cd "$pool_dir" && bun -e '
   import { Auth } from "./src/services/auth.ts";
   console.log(Auth.signToken("route_bound_test", "internal"));
+' | tail -n 1)
+automation_token=$(cd "$pool_dir" && bun -e '
+  import { Auth } from "./src/services/auth.ts";
+  console.log(Auth.signToken("route_bound_test", "automation"));
 ' | tail -n 1)
 
 docker run -d --name "$gateway" --network "$network" \
@@ -82,6 +88,15 @@ test "$e2e_control_status" = "200"
 api_url="http://127.0.0.1:$host_port/api/$session_id/$internal_token/reclaim/prove"
 api_status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$api_url")
 test "$api_status" = "200"
+
+# Only /cdp-internal may offer WebSocket compression to the pod.
+ws_extensions() {
+  curl -fsS -H 'Sec-WebSocket-Extensions: permessage-deflate' "http://127.0.0.1:$host_port/$1"
+}
+test "$(ws_extensions "cdp-internal/$session_id/$internal_token/websockify")" = "extensions|permessage-deflate"
+test "$(ws_extensions "cdp/$session_id/$token/websockify")" = "extensions|"
+test "$(ws_extensions "cdp-agent/$session_id/$automation_token/websockify")" = "extensions|"
+test "$(ws_extensions "liveview-ws/$session_id/$token")" = "extensions|"
 
 # Exercise the Helm-generated extension routes in the same gateway fixture.
 base="http://127.0.0.1:$host_port"

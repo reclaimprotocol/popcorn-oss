@@ -883,7 +883,7 @@ func (s *runtimeShim) toClient(v any) {
 	if err != nil {
 		return
 	}
-	_ = writeFrameToConn(s.b.client, &s.b.clientMu, 0x1, payload, false, true)
+	_ = s.b.writeClient(0x1, payload, true)
 }
 
 type shimFrameTree struct {
