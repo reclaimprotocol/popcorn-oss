@@ -16,11 +16,18 @@ import (
 const (
 	// Below this a message is sent as it is; deflate would save next to nothing.
 	deflateMinSize = 64
-	// CDP is repetitive enough that the fastest level gets most of the saving,
-	// and the browser needs the pod's CPU more than the proxy does.
-	deflateLevel = flate.BestSpeed
+	// Above this a message is sent as it is: some clients, undici among them,
+	// refuse one that inflates past 4 MiB but take it uncompressed.
+	deflateMaxSize = 4 * 1024 * 1024
+	// BestSpeed looks back only one message, so it misses most of what CDP
+	// events repeat. Level 2 searches the whole window for about the same CPU;
+	// higher levels cost more than they save.
+	deflateLevel = 2
 	// How far back a deflate block can refer.
 	deflateWindow = 32 * 1024
+	// How many final blocks one message may hold. Senders rarely use any; each
+	// costs a window copy, even when it is empty.
+	inflateMaxFinalBlocks = 1024
 	// A buffer that grew past this for one large message is not kept.
 	deflateKeepBuffer = 1024 * 1024
 )
@@ -34,10 +41,6 @@ var (
 	errDeflateProtocol = errors.New("invalid compressed websocket message")
 	errInflateTooLarge = errors.New("decompressed websocket message too large")
 )
-
-func cdpCompressionEnabled() bool {
-	return shimFlag("CDP_WS_COMPRESSION", false)
-}
 
 // negotiateDeflate picks the first permessage-deflate offer the proxy can
 // honour. It returns the response header value, empty when there is none, and
@@ -112,20 +115,18 @@ func validWindowBits(value string) bool {
 // reach the wire in the order they are compressed, so the caller holds the
 // connection's write lock across both.
 type messageDeflater struct {
-	takeover   bool
-	buf        bytes.Buffer
-	writer     *flate.Writer
-	compressed bool // the message being sent is compressed
+	takeover bool
+	buf      bytes.Buffer
+	writer   *flate.Writer
 }
 
 // frame returns the payload to send for one data frame, and whether to set
 // RSV1. The payload is valid until release or the next call.
+//
+// Only whole messages are compressed. A fragmented one does not say how large it
+// will get, and Chromium does not send them.
 func (d *messageDeflater) frame(opcode byte, payload []byte, fin bool) ([]byte, bool, error) {
-	first := opcode != 0x0
-	if first {
-		d.compressed = !fin || len(payload) >= deflateMinSize
-	}
-	if !d.compressed {
+	if opcode == 0x0 || !fin || len(payload) < deflateMinSize || len(payload) > deflateMaxSize {
 		return payload, false, nil
 	}
 	d.buf.Reset()
@@ -135,7 +136,7 @@ func (d *messageDeflater) frame(opcode byte, payload []byte, fin bool) ([]byte, 
 			return nil, false, err
 		}
 		d.writer = writer
-	} else if first && !d.takeover {
+	} else if !d.takeover {
 		d.writer.Reset(&d.buf)
 	}
 	if _, err := d.writer.Write(payload); err != nil {
@@ -144,11 +145,7 @@ func (d *messageDeflater) frame(opcode byte, payload []byte, fin bool) ([]byte, 
 	if err := d.writer.Flush(); err != nil {
 		return nil, false, err
 	}
-	out := d.buf.Bytes()
-	if fin {
-		out = bytes.TrimSuffix(out, deflateTail)
-	}
-	return out, first, nil
+	return bytes.TrimSuffix(d.buf.Bytes(), deflateTail), true, nil
 }
 
 // release lets go of a large buffer once its frame is sent, so that a quiet
@@ -194,11 +191,17 @@ func (m *messageInflater) next(rsv1 bool, opcode byte, payload []byte, fin bool)
 }
 
 func (m *messageInflater) inflate(compressed []byte) ([]byte, error) {
+	// The reader is kept for the next message; do not let it keep this one.
+	defer func() {
+		if m.reader != nil {
+			_ = m.reader.(flate.Resetter).Reset(bytes.NewReader(nil), nil)
+		}
+	}()
 	// A bytes.Reader is read a byte at a time, never ahead, so what is left in
 	// it after a final block is exactly what the sender put after that block.
 	source := bytes.NewReader(append(compressed, inflateTail...))
 	var whole bytes.Buffer
-	for {
+	for range inflateMaxFinalBlocks {
 		window := whole.Bytes()
 		window = window[max(0, len(window)-deflateWindow):]
 		if m.reader == nil {
@@ -219,4 +222,5 @@ func (m *messageInflater) inflate(compressed []byte) ([]byte, error) {
 			return whole.Bytes(), nil
 		}
 	}
+	return nil, errDeflateProtocol
 }

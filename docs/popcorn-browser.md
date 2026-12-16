@@ -100,14 +100,30 @@ from clients that offer it. It is off by default and never applies to the
 restricted proxy. The hop from the proxy to Chromium stays uncompressed.
 
 It applies only to connections made through the gateway's `/cdp-internal` route;
-`/cdp` and `/cdp-agent` remove the client's offer. Sidecars and other clients
-that connect to the pod directly stay uncompressed, because there compression
-would cost CPU and save no public egress. A gateway client that does not offer
-compression is served as before, so check that yours does: Playwright offers it,
-Puppeteer does not.
+`/cdp` and `/cdp-agent` remove the client's offer. Clients that connect to the
+pod directly, such as a sidecar using `127.0.0.1:9226`, stay uncompressed,
+because there compression would cost CPU and save no public egress. A sidecar
+that is given the public `/cdp-internal` URL counts as a gateway client.
+
+A gateway client that does not offer compression is served as before, so check
+that yours does: Playwright offers it, Puppeteer does not.
+
+Messages over 4 MiB are sent uncompressed, because some clients, including the
+WebSocket built into several Node releases, close the connection on a larger
+compressed one.
+
+For each connection through the gateway the proxy logs a `[cdp] open` and a
+`[cdp] close` line, with compression on or off. The close line has the payload
+bytes before and after compression and which side ended the connection.
 
 Compression costs proxy CPU and about 1 MB of memory per active connection,
 more while large responses are being sent.
+
+Compression makes message sizes depend on their content. Someone who can watch
+the encrypted traffic between the client and the gateway, and who also controls a
+page open in the same session, could use the sizes to guess at secrets such as
+cookies. Enable it where automation clients connect over networks you trust, and
+leave it off where that is not acceptable.
 
 Update the gateway first, which changes nothing by itself, then set the
 variable on one fleet through `extraBrowserRuntimeEnv`. Unset it to roll back.

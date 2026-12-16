@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -131,7 +134,8 @@ func TestInflaterLimitsAndProtocolErrors(t *testing.T) {
 }
 
 // startCDPProxy runs the real handler in front of an upstream that echoes, and
-// splits any message holding "split-reply" over three frames.
+// splits any message holding "split-reply" over three frames. "leave" makes it
+// hang up.
 func startCDPProxy(t *testing.T, restricted bool) string {
 	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +152,7 @@ func startCDPProxy(t *testing.T, restricted bool) string {
 		var mu sync.Mutex
 		for {
 			fin, opcode, payload, err := readFrame(rw.Reader)
-			if err != nil || opcode == 0x8 {
+			if err != nil || opcode == 0x8 || string(payload) == "leave" {
 				return
 			}
 			if strings.Contains(string(payload), "split-reply") {
@@ -387,5 +391,178 @@ func TestConcurrentCompressedWritesStayDecodable(t *testing.T) {
 		}
 		history = append(history, out...)
 		history = history[max(0, len(history)-32768):]
+	}
+}
+
+// Some clients, undici among them, refuse a message that inflates past 4 MiB
+// but take the same message uncompressed.
+func TestDeflaterLeavesVeryLargeMessagesUncompressed(t *testing.T) {
+	d := &messageDeflater{takeover: true}
+	for _, tc := range []struct {
+		size int
+		rsv1 bool
+	}{
+		{deflateMinSize - 1, false},
+		{deflateMinSize, true},
+		{4 << 20, true},
+		{4<<20 + 1, false},
+		{deflateMinSize, true}, // the shared window survives the skipped message
+	} {
+		payload := bytes.Repeat([]byte("a"), tc.size)
+		out, rsv1, err := d.frame(0x1, payload, true)
+		if err != nil || rsv1 != tc.rsv1 {
+			t.Fatalf("size %d: rsv1=%v err=%v, want rsv1=%v", tc.size, rsv1, err, tc.rsv1)
+		}
+		if !rsv1 && !bytes.Equal(out, payload) {
+			t.Fatalf("size %d: uncompressed payload was changed", tc.size)
+		}
+	}
+	// The final size of a fragmented message is unknown when it starts.
+	if _, rsv1, err := d.frame(0x1, bytes.Repeat([]byte("a"), 1024), false); err != nil || rsv1 {
+		t.Fatalf("fragmented message: rsv1=%v err=%v, want it uncompressed", rsv1, err)
+	}
+}
+
+func TestInflaterDropsTheLastMessage(t *testing.T) {
+	payload := make([]byte, 16<<20)
+	_, _ = rand.Read(payload)
+	var packed bytes.Buffer
+	w, _ := flate.NewWriter(&packed, flate.BestSpeed)
+	_, _ = w.Write(payload)
+	_ = w.Flush()
+	heap := func() uint64 {
+		var stats runtime.MemStats
+		runtime.GC()
+		runtime.GC()
+		runtime.ReadMemStats(&stats)
+		return stats.HeapAlloc
+	}
+	for _, valid := range []bool{true, false} {
+		m := &messageInflater{max: 64 << 20}
+		before := heap()
+		func() {
+			in := append([]byte{}, bytes.TrimSuffix(packed.Bytes(), deflateTail)...)
+			if !valid {
+				in[0] = 0x07 // reserved block type
+			}
+			if _, _, _, _, err := m.next(true, 0x1, in, true); (err == nil) != valid {
+				t.Fatalf("valid=%v: err=%v", valid, err)
+			}
+		}()
+		if after := heap(); after > before+4<<20 {
+			t.Errorf("valid=%v: idle inflater holds %d MiB", valid, (after-before)>>20)
+		}
+		runtime.KeepAlive(m)
+	}
+	runtime.KeepAlive(payload)
+}
+
+func TestCDPConnectionLog(t *testing.T) {
+	message := strings.Repeat("the same words again ", 500)
+	for _, tc := range []struct {
+		name, compression, prefix, endedBy string
+	}{
+		{"compressed", "true", gatewayPrefix, "client"},
+		{"flag off", "false", gatewayPrefix, "client"},
+		{"browser leaves", "true", gatewayPrefix, "browser"},
+		{"not through the gateway", "true", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CDP_WS_COMPRESSION", tc.compression)
+			var logs syncBuffer
+			log.SetOutput(&logs)
+			defer log.SetOutput(os.Stderr)
+			_, conn, reader := openCDP(t, startCDPProxy(t, false), "permessage-deflate", tc.prefix)
+			var mu sync.Mutex
+			_ = writeFrameToConn(conn, &mu, 1, []byte(message), true, true)
+			if _, _, _, err := readFrame(reader); err != nil {
+				t.Fatal(err)
+			}
+			if tc.endedBy == "browser" {
+				_ = writeFrameToConn(conn, &mu, 1, []byte("leave"), true, true)
+			} else {
+				_ = conn.Close()
+			}
+			if tc.endedBy == "" {
+				time.Sleep(100 * time.Millisecond)
+				if got := logs.String(); strings.Contains(got, "[cdp]") {
+					t.Fatalf("logged a connection from inside the pod: %q", got)
+				}
+				return
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for !strings.Contains(logs.String(), "[cdp] close") && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			got := logs.String()
+			compressed := tc.compression == "true"
+			for _, want := range []string{
+				fmt.Sprintf("[cdp] open compressed=%t", compressed),
+				fmt.Sprintf("[cdp] close compressed=%t", compressed),
+				"ended_by=" + tc.endedBy,
+				fmt.Sprintf("sent=%d ", len(message)),
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("log lacks %q:\n%s", want, got)
+				}
+			}
+			if same := strings.Contains(got, fmt.Sprintf("sent_wire=%d ", len(message))); same == compressed {
+				t.Errorf("compressed=%t but the wire size says otherwise:\n%s", compressed, got)
+			}
+			if strings.Contains(got, tc.prefix) {
+				t.Error("the log contains the session's access path")
+			}
+		})
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Empty final blocks add no output, so the size limit alone does not stop a
+// message made of millions of them.
+func TestInflaterLimitsFinalBlocks(t *testing.T) {
+	var buf bytes.Buffer
+	w, _ := flate.NewWriter(&buf, flate.BestSpeed)
+	_, _ = w.Write(make([]byte, 40_000))
+	_ = w.Close()
+	message := func(blocks int) []byte {
+		return append(append(append([]byte{}, buf.Bytes()...), bytes.Repeat([]byte{0x03, 0x00}, blocks)...), 0x00)
+	}
+	m := &messageInflater{max: maxWSFrame}
+	if _, got, _, _, err := m.next(true, 1, message(100), true); err != nil || len(got) != 40_000 {
+		t.Fatalf("a few final blocks: %d bytes, %v", len(got), err)
+	}
+	started := time.Now()
+	if _, _, _, _, err := m.next(true, 1, message(4<<20), true); !errors.Is(err, errDeflateProtocol) {
+		t.Fatalf("millions of final blocks: %v", err)
+	}
+	if took := time.Since(started); took > time.Second {
+		t.Fatalf("took %v to refuse", took)
+	}
+}
+
+// A shim goroutine can outlive its connection by seconds; it must not keep the
+// connection's compression state alive with it.
+func TestCompressionStateIsDroppedOnClose(t *testing.T) {
+	var out bytes.Buffer
+	b := &cdpBridge{client: &nopConn{w: &out}, deflate: &messageDeflater{takeover: true}, inflate: &messageInflater{max: maxWSFrame}}
+	b.dropCompression()
+	if b.deflate != nil || b.inflate != nil {
+		t.Fatal("compression state is still held")
 	}
 }

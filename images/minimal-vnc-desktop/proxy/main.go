@@ -753,7 +753,7 @@ func (h *cdpHandler) proxyWebsocket(w http.ResponseWriter, r *http.Request) {
 	// Only the gateway sets this prefix. Sidecars in the same pod offer
 	// compression too, but over loopback it would cost CPU and save nothing.
 	viaGateway := r.Header.Get("X-Forwarded-Prefix") != ""
-	if !h.restricted && viaGateway && cdpCompressionEnabled() {
+	if !h.restricted && viaGateway && shimFlag("CDP_WS_COMPRESSION", false) {
 		extensions, takeover = negotiateDeflate(r.Header)
 	}
 	if extensions != "" {
@@ -778,7 +778,19 @@ func (h *cdpHandler) proxyWebsocket(w http.ResponseWriter, r *http.Request) {
 	if !h.restricted && runtimeShimEnabled() {
 		bridge.shim = newRuntimeShim(bridge)
 	}
+	if h.restricted || !viaGateway {
+		bridge.run()
+		return
+	}
+	started := time.Now()
+	log.Printf("[cdp] open compressed=%t", extensions != "")
 	bridge.run()
+	bridge.dropCompression()
+	bridge.clientMu.Lock()
+	sent, sentWire := bridge.sentBytes, bridge.sentWireBytes
+	bridge.clientMu.Unlock()
+	log.Printf("[cdp] close compressed=%t seconds=%.1f ended_by=%s sent=%d sent_wire=%d received=%d received_wire=%d",
+		extensions != "", time.Since(started).Seconds(), bridge.endedBy, sent, sentWire, bridge.receivedBytes, bridge.receivedWireBytes)
 }
 
 func (h *cdpHandler) websocketURL(r *http.Request) (string, error) {
@@ -985,6 +997,10 @@ type cdpBridge struct {
 	// Set together when the client negotiated permessage-deflate.
 	deflate *messageDeflater // guarded by clientMu
 	inflate *messageInflater
+	// Payload bytes before and after compression, for the connection log.
+	sentBytes, sentWireBytes         int64 // guarded by clientMu
+	receivedBytes, receivedWireBytes int64 // owned by copyClientToUpstream
+	endedBy                          string
 }
 
 // writeClient sends one frame to the client. Every client write goes through
@@ -993,6 +1009,8 @@ func (b *cdpBridge) writeClient(opcode byte, payload []byte, fin bool) error {
 	b.clientMu.Lock()
 	defer b.clientMu.Unlock()
 	rsv1 := false
+	b.sentBytes += int64(len(payload))
+	defer func() { b.sentWireBytes += int64(len(payload)) }()
 	if b.deflate != nil && opcode < 0x8 {
 		defer b.deflate.release()
 		var err error
@@ -1001,6 +1019,14 @@ func (b *cdpBridge) writeClient(opcode byte, payload []byte, fin bool) error {
 		}
 	}
 	return writeFrameLocked(b.client, opcode, payload, false, fin, rsv1)
+}
+
+// dropCompression frees the compression state once run has returned and the
+// client is closed. Shim goroutines can hold the bridge for seconds longer.
+func (b *cdpBridge) dropCompression() {
+	b.clientMu.Lock()
+	defer b.clientMu.Unlock()
+	b.deflate, b.inflate = nil, nil
 }
 
 func (b *cdpBridge) run() {
@@ -1021,9 +1047,16 @@ func (b *cdpBridge) run() {
 	}
 	select {
 	case <-inputDone:
+		b.endedBy = "client"
+		if b.inputFailed.Load() {
+			b.endedBy = "browser"
+		}
 	case <-outputDone:
+		b.endedBy = "browser"
 	case <-b.outputFailure:
+		b.endedBy = "client"
 	case <-cutoff:
+		b.endedBy = "handoff"
 	}
 	_ = b.client.Close()
 	// Choose normal teardown versus retained ownership under the same lock as
@@ -1116,9 +1149,11 @@ func (b *cdpBridge) copyClientToUpstream() {
 		if err != nil {
 			return
 		}
+		b.receivedWireBytes += int64(len(payload))
 		if b.inflate != nil && opcode <= 0x2 {
 			var held bool
 			if opcode, payload, fin, held, err = b.inflate.next(rsv1, opcode, payload, fin); err != nil {
+				log.Printf("[cdp] closing on a compressed message: %v", err)
 				code := []byte{0x03, 0xEA}
 				if errors.Is(err, errInflateTooLarge) {
 					code = []byte{0x03, 0xF1}
@@ -1130,6 +1165,7 @@ func (b *cdpBridge) copyClientToUpstream() {
 				continue
 			}
 		}
+		b.receivedBytes += int64(len(payload))
 
 		switch opcode {
 		case 0x0, 0x1, 0x2:
