@@ -17,3 +17,10 @@ condition = "AND"
 paths = ['''^images/minimal-vnc-desktop/proxy/viewer_handoff_test\.go$''']
 regexTarget = "match"
 regexes = ['''Sec-WebSocket-Key: dGVzdC13cy1rZXk=''']
+
+[[allowlists]]
+description = "RFC 6455 sample handshake nonce in the CDP compression test"
+condition = "AND"
+paths = ['''^images/minimal-vnc-desktop/proxy/deflate_test\.go$''']
+regexTarget = "match"
+regexes = ['''Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==''']

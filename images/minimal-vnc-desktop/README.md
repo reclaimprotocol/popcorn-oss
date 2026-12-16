@@ -514,6 +514,7 @@ commands the probes need):
 | `CDP_RUNTIME_SHIM_CONSOLE` | `true` | With the shim on, report console calls to the client. |
 | `CDP_RUNTIME_SHIM_ERRORS` | `true` | With the shim on, report uncaught errors and unhandled rejections to the client. |
 | `CDP_RUNTIME_SHIM_DEBUG` | `false` | Log the contexts, bindings and failures the shim handles. |
+| `CDP_WS_COMPRESSION` | `false` | Accept `permessage-deflate` from clients that reach the full CDP proxy through the gateway. See [CDP surfaces](../../docs/popcorn-browser.md#compressing-cdp-traffic). |
 | `CDP_UPSTREAM_ADDR` | `127.0.0.1:${CDP_INTERNAL_PORT}` | Chromium DevTools upstream used by both CDP proxies. |
 | `ENABLE_AGONES` | `auto` | Enable best-effort Agones SDK lifecycle calls when Kubernetes/Pod env is present; set `false` for standalone debugging. |
 | `AGONES_SDK_HOST` | `127.0.0.1` | Agones SDK HTTP sidecar host. |
