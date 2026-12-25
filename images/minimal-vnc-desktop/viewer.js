@@ -17,6 +17,7 @@ import { dbg, KBD_LOG, KBD_SID } from './kbd/diag.js';  // boot marks — same (
 import { DESKTOP } from './kbd/env.js';
 import { onLifecycleAck, postToHost, reportInteraction, sayHello } from './kbd/host-bridge.js';
 import { createKeptFrame } from './kbd/kept-frame.js';
+import { createLiveness } from './kbd/liveness.js';
 import { fbTarget, FB_MAX } from './kbd/fbtarget.js';
 import { configureEncryptedControl, encryptedTransportRequested, viewerFetch } from './kbd/liveview-transport.js';
 
@@ -556,6 +557,19 @@ function rfbSocketDead() {
   try { return !!(rfb && rfb._sock && rfb._sock.readyState !== 'open'); } catch (_) { return false; }
 }
 
+// The socket says open but the server no longer answers (kbd/liveness.js). Its close
+// handshake cannot complete either, so do not use disconnect(), which waits 3 s for it.
+const liveness = createLiveness({
+  getRfb: () => (connected && reconnect ? rfb : null),
+  onDead: () => {
+    window.PopcornKbd?.linkDead?.();
+    try { rfb._fail('no answer from the server'); } catch (_) {} // the disconnect handler reconnects
+  },
+});
+liveness.start();
+const connectionInfo = navigator.connection; // Chromium only; elsewhere the quiet timer finds it
+if (connectionInfo && connectionInfo.addEventListener) connectionInfo.addEventListener('change', () => liveness.hint());
+
 function reconnectNow() {
   if (window.__viewerUnsupported) return; // proactively blocked; WS can't work here
   if (intentionalDisconnect) return;
@@ -564,7 +578,7 @@ function reconnectNow() {
     try { rfb.disconnect(); } catch (_) {} // the disconnect handler reconnects
     return;
   }
-  if (connected) return;
+  if (connected) { liveness.hint(); return; } // open is not proof of alive
   if (connecting) {
     // A connect is already in flight — normally let it resolve. But a reconnect
     // that stalled while we were backgrounded can hang here mid-handshake; if

@@ -387,12 +387,15 @@ and in-browser agents can fill, and send the value with `paste()`. A paste into 
 sensitive field is always typed as keysyms; it is never staged on the remote
 clipboard.
 
-### Weak networks: the kept picture
+### Weak networks: the kept picture and the liveness check
 
 - `kbd/kept-frame.js` keeps the last picture up, dimmed, while the stream
   reconnects. It blocks taps until fresh pixels arrive, and drops the picture on
   teardown or 30 s after the disconnect. `POPCORN_DISCONNECT` carries
   `keptFrameMs`, so a host can leave the frame uncovered for that long.
+- `kbd/liveness.js` finds a stream that died while its socket still says open.
+  After 3 s of silence it asks for one pixel again. If no byte arrives within
+  4 round trips + 3 s (5-20 s), it replaces the RFB, `/kbd` and `/input` sockets.
 
 ### Diagnostics
 
