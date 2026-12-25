@@ -363,7 +363,7 @@ import { createFbScaleWatch, FBSCALE_MODE } from './kbd/fbscale.js';
   // + mirror flag); this wrapper supplies the core's live currentHints/mirrorOn.
 
   function applyProxyImeHints() {
-    const h = applyImeHints(proxy, session.hints(), { mirrorOn, secure: surfaceSecure });
+    const h = applyImeHints(proxy, session.hints(), { mirrorOn, secure: surfaceSecure, nextKey: isAndroid });
     // What the extension REPORTED vs what we derived. Logged here (not in the pure
     // ime-hints module) and only under ?kbddebug=1 — it is the single value that
     // decides keyboard layout, capitalisation and the address-field space filter.

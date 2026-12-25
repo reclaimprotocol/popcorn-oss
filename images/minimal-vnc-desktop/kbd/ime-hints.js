@@ -53,11 +53,20 @@ export function secureSurfaceWanted(hints, sensitive) {
   return !(im === 'numeric' || im === 'decimal' || im === 'tel');
 }
 
+// Whether Enter on this field is Android's "Next", in Chromium's order (ImeUtils.java):
+// the site's own enterkeyhint, then Search, then Enter for multi-line, then Next.
+// iOS never relabels its return key this way, so the caller gates on the platform.
+export function wantsNextKey(hints) {
+  const info = hints || {};
+  if (!info.nextField || info.enterKeyHint || (info.tag || '').toUpperCase() !== 'INPUT') return false;
+  return (info.type || '').toLowerCase() !== 'search' || !!info.inputMode;
+}
+
 // Returns a summary of what the remote reported and what we derived, for the CALLER
 // to log — every keyboard question so far (leading capitals, the Gboard trailing
 // space) came down to this value, and guessing at it cost several wrong fixes.
 // Returned rather than logged here so this module stays import-free and unit-testable.
-export function applyImeHints(proxy, hints, { mirrorOn, secure }) {
+export function applyImeHints(proxy, hints, { mirrorOn, secure, nextKey }) {
   if (!proxy) return null;
   const info = hints || {};
   const remoteType = (info.type || '').toLowerCase();
@@ -127,7 +136,7 @@ export function applyImeHints(proxy, hints, { mirrorOn, secure }) {
 
   // Derive a sensible Return-key glyph from the field type when the remote
   // didn't set enterkeyhint: search fields read "Search", url/email read "Go".
-  const derivedEKH = remoteEKH ||
+  const derivedEKH = remoteEKH || (nextKey && wantsNextKey(info) ? 'next' : '') ||
     ({ search: 'search', url: 'go', email: 'go' }[remoteType] || '');
   if (derivedEKH) { try { proxy.setAttribute('enterkeyhint', derivedEKH); } catch (_) {} }
   else { try { proxy.removeAttribute('enterkeyhint'); } catch (_) {} }
