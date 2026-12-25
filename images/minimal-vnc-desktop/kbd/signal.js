@@ -215,6 +215,15 @@ export function createSignal({ applySignal, applyDialog, applyPopup, kickInput, 
     kickInput();
   }
 
+  // The link is known to be dead although the socket still says OPEN: do not wait
+  // for its close handshake. The caller redials (kickReconnects).
+  function abandon() {
+    const s = sock;
+    if (!s || s.readyState !== WebSocket.OPEN) return;
+    try { s.close(); } catch (_) {}
+    if (sock === s && s.onclose) s.onclose();
+  }
+
   // Send a small control frame back up the viewer socket. The hub only accepts
   // a dialog reply from a viewer (see keyboard.go) — viewers still cannot
   // broadcast to each other. Dropped silently while the socket is down; the page
@@ -225,7 +234,7 @@ export function createSignal({ applySignal, applyDialog, applyPopup, kickInput, 
   }
 
   return {
-    connectSignal, kickReconnects, startKbdStaleWatch, sendControl, startStateBridge,
+    connectSignal, kickReconnects, abandon, startKbdStaleWatch, sendControl, startStateBridge,
     isOpen: () => !!sock && sock.readyState === WebSocket.OPEN,
   };
 }
