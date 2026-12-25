@@ -2,7 +2,7 @@
 //
 // Event shapes CAPTURED on an Android 16 emulator, Chrome 133, Gboard. On a field
 // whose key is a newline, one press of it is: keydown 'Unidentified' (229), an EMPTY
-// textupdate, then keydown 'Enter' (13), all within 1ms. The remote page used to
+// textupdate, then keydown 'Enter' (13): 1ms apart when idle, more on a busy phone. The remote page used to
 // receive Enter and, 90ms later, a Backspace nobody pressed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,9 +28,9 @@ function unidentified(proxy, text, timeStamp) {
   proxy.editContext.text = text;
   fireEC(proxy.editContext, 'textupdate', { text, updateRangeStart: 0, updateRangeEnd: 0 });
 }
-function gboardEnter(proxy, t) {
+function gboardEnter(proxy, t, gap = 1) {
   unidentified(proxy, '', t);
-  fire(proxy, 'keydown', { key: 'Enter', keyCode: 13, timeStamp: t + 1 });
+  fire(proxy, 'keydown', { key: 'Enter', keyCode: 13, timeStamp: t + gap });
 }
 
 for (const tag of ['INPUT', 'TEXTAREA']) {
@@ -61,10 +61,21 @@ test('an ambiguous delete right after Enter still deletes', async () => {
   assert.deepEqual(rfb.tapped(), [ENTER, BS]);
 });
 
-test('an ambiguous delete pressed before Enter goes out once, ahead of it', async () => {
+test('a busy phone that splits the two halves of Enter loses nothing', async () => {
+  // Seen on the emulator: the halves arrived far enough apart that a time limit
+  // took the first one for a delete and submitted a shortened username.
   const { proxy, rfb } = await setup('INPUT');
-  unidentified(proxy, '', 1000);
-  fire(proxy, 'keydown', { key: 'Enter', keyCode: 13, timeStamp: 1060 });
+  unidentified(proxy, 'h', 1000);
+  gboardEnter(proxy, 1100, 60);
+  await sleep(PAST_DEFER_MS);
+  assert.deepEqual(rfb.tapped(), [...keysymsFor('h'), ENTER]);
+});
+
+test('a real Backspace key still pending at Enter goes out once, ahead of it', async () => {
+  const { proxy, rfb } = await setup('INPUT');
+  proxy.editContext.text = 'he'; // the IME still holds the word
+  fire(proxy, 'keydown', { key: 'Backspace', keyCode: 8 });
+  fire(proxy, 'keydown', { key: 'Enter', keyCode: 13 });
   await sleep(PAST_DEFER_MS);
   assert.deepEqual(rfb.tapped(), [BS, ENTER]);
 });
