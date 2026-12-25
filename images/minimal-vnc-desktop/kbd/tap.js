@@ -27,7 +27,7 @@ export function createTap({
   vt,                               // viewport-transform instance (gesture state machines)
   beginPinch, updatePinch, endPinch, beginPan, updatePan, // vt aliases
   sendTouch, sendPointerClick, collectPoints, queueMove, cancelPendingMove, flushPendingMove, touchToRemote, // touch-channel
-  onMagButton, pasteFromDevice,     // controls
+  onMagButton, pasteFromDevice, noteContentTap, // controls
   onDialogSheet,                    // JS dialog sheet (kbd/dialog.js) — own UI, not the stream
   describeNativeSelectAt,           // what the local select overlays think is at a point (diag only)
   flushLocalClipboard,              // clipboard
@@ -489,6 +489,7 @@ export function createTap({
     // Tap: the remote click/focus is produced by the (real or synthetic) touch
     // above; this only drives the keyboard hit-test.
     handleTap(t.clientX, t.clientY);
+    if (noteContentTap) noteContentTap(t.clientX, t.clientY, getKeyboardActive());
   }
 
 

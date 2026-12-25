@@ -270,6 +270,10 @@ pop the keyboard. What the user sees is a login form that swallows every tap; th
 way in is the keyboard button on the controls bar, which raises blind
 (`focusClosestInput: no target (rects=0)`).
 
+At rest that button is a 20px tab against the screen edge, so it does not cover the
+page's own corner buttons; one direct tap still raises the keyboard. Tapping the same
+spot twice within 4s without getting a keyboard shows it at full size for 8s.
+
 The cause is upstream of all of that: the pod-side publisher stopped publishing.
 Field state is fanned out by ONE tab at a time (see `kbdActiveTab` in
 `extensions/proxy/background.js`) and a top frame that reports window focus claims

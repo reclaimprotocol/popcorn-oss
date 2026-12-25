@@ -49,6 +49,24 @@ export function clampCtrlLift(lift, viewportH) {
   return Math.min(lift, maxLift);
 }
 
+// At rest the zoom and keyboard buttons are a slim tab against the screen edge, in
+// the side margin pages leave empty, so a "Continue" button in the corner stays
+// tappable. The tab is the whole hit area: one direct tap still acts, which iOS
+// needs to raise the keyboard.
+export const CTRL_FULL = { size: 44, inset: 16, radius: '50%', icon: 0 };
+export const CTRL_DOCK = { size: 20, inset: 0, radius: '10px 0 0 10px', icon: 16 };
+// Repeating a tap in one spot with no keyboard means it did not find the field
+// (see README "The keyboard that never comes up"): show the full button for a while.
+export const RETAP_MS = 4000;
+export const RETAP_PX = 40;
+const EXPAND_MS = 8000;
+
+/** True when `tap` repeats `prev`: same spot, shortly after. */
+export function isRetap(prev, tap) {
+  return !!(prev && tap && tap.t - prev.t <= RETAP_MS &&
+    Math.abs(tap.x - prev.x) <= RETAP_PX && Math.abs(tap.y - prev.y) <= RETAP_PX);
+}
+
 /** Which side the group snaps to, from the release X. */
 export function snapCtrlSide(releaseX, viewportW) {
   return releaseX < (viewportW || 0) / 2 ? 'left' : 'right';
@@ -99,6 +117,8 @@ export function createControls({
   // ---- draggable group state ---------------------------------------------------
   let groupSide = 'right';        // snapped side; 'left' after a drag past centre
   let groupLift = 0;              // px above the base bottoms
+  let lastMissedTap = null;       // last content tap that raised no keyboard
+  let expandedUntil = 0;          // full-size buttons until then
   let suppressClickUntil = 0;     // a drag must not also fire the button's action
   const POS_KEY = 'pcnCtrlPos';
 
@@ -123,8 +143,43 @@ export function createControls({
   // account for the keyboard for the paste button).
   function applySide(el) {
     if (!el) return;
-    if (groupSide === 'left') { el.style.right = 'auto'; el.style.left = '16px'; }
-    else { el.style.left = 'auto'; el.style.right = '16px'; }
+    // Paste only shows with the keyboard up, where it covers nothing: never docked.
+    const docked = el !== pasteBtn && nowMs() >= expandedUntil;
+    const shape = docked ? CTRL_DOCK : CTRL_FULL;
+    const left = groupSide === 'left';
+    el.style.right = left ? 'auto' : shape.inset + 'px';
+    el.style.left = left ? shape.inset + 'px' : 'auto';
+    el.style.width = shape.size + 'px';
+    el.style.borderRadius = docked && left ? '0 10px 10px 0' : shape.radius;
+    const icon = iconFor(el);
+    const html = shape.icon
+      ? icon.replace(/width="\d+" height="\d+"/, 'width="' + shape.icon + '" height="' + shape.icon + '"')
+      : icon;
+    if (el.__pcnIcon !== html) { el.__pcnIcon = html; el.innerHTML = html; }
+  }
+
+  function iconFor(el) {
+    if (el === kbdBtn) return SVG_KBD;
+    if (el === pasteBtn) return SVG_PASTE;
+    return isZoomed() ? SVG_ZOOM_OUT : SVG_ZOOM_IN;
+  }
+
+  // Growing under a finger that is tapping "Next" in the corner would steal the next tap.
+  function underFullButtons(x, y) {
+    const fromSide = groupSide === 'left' ? x : window.innerWidth - x;
+    const top = CTRL_BASE_BOTTOM.mag + groupLift + CTRL_FULL.size;
+    return fromSide <= CTRL_FULL.inset + CTRL_FULL.size && window.innerHeight - y <= top;
+  }
+
+  /** A content tap; `raised` says whether the keyboard came up for it. */
+  function noteContentTap(x, y, raised) {
+    const tap = { x, y, t: nowMs() };
+    if (!raised && isRetap(lastMissedTap, tap) && !underFullButtons(x, y)) {
+      expandedUntil = tap.t + EXPAND_MS;
+      dbg('ctrl expand: repeated tap with no keyboard');
+      updateControlButtons();
+    }
+    lastMissedTap = raised ? null : tap;
   }
 
   /**
@@ -177,13 +232,14 @@ export function createControls({
 
   function setMagnifyState() {
     if (!magBtn) return;
-    magBtn.innerHTML = isZoomed() ? SVG_ZOOM_OUT : SVG_ZOOM_IN;
+    applySide(magBtn);
     magBtn.setAttribute('aria-label', isZoomed() ? 'Fit to screen' : 'Zoom in');
   }
 
   // Single owner of the floating-control visibility.
   function updateControlButtons() {
     const kb = getKeyboardActive();
+    applySide(magBtn); applySide(kbdBtn);
     if (magBtn) {
       magBtn.style.display = (magEligible && !kb) ? 'flex' : 'none';
       magBtn.style.bottom = (CTRL_BASE_BOTTOM.mag + groupLift) + 'px';
@@ -303,7 +359,7 @@ export function createControls({
 
   return {
     makeMagnifyButton, setMagnifyState, updateControlButtons, onMagButton,
-    pasteFromDevice, manualKeyboardToggle,
+    pasteFromDevice, manualKeyboardToggle, noteContentTap,
     setMagEligible(v) { magEligible = v; },
   };
 }
