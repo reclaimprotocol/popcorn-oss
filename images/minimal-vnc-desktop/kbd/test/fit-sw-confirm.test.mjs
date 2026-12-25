@@ -14,7 +14,7 @@ installGlobals('ios', { search: '?magnify=1' }); // innerWidth 390, no ?fixedw
 
 const { createFit } = await import('../fit.js');
 
-function makeFit() {
+function makeFit({ keyboard = () => false } = {}) {
   const screen = { style: {}, offsetWidth: 390, offsetHeight: 844, querySelector: () => null };
   const rfb = { resizeSession: false, scaleViewport: false };
   const vt = {
@@ -25,7 +25,7 @@ function makeFit() {
   const fit = createFit({
     getRfb: () => rfb,
     getScreenElement: () => screen,
-    getKeyboardActive: () => false,
+    getKeyboardActive: keyboard,
     vt,
     setMagEligible: () => {},
     updateControlButtons: () => {},
@@ -60,6 +60,17 @@ describe('right-overflow fit waits for the content script to confirm it', () => 
   it('still fits content clipped off the left at once', () => {
     const { fit } = makeFit();
     fit.handleTopDocSignal({ pid: 'p1', novp: false, vw: 390, sw: 400, ol: 40, olw: 392 });
+    assert.equal(fit.fitMode(), true);
+  });
+
+  it('does not re-lay the page out while the user is typing', () => {
+    let typing = true;
+    const { fit } = makeFit({ keyboard: () => typing });
+    const wide = { pid: 'p1', novp: false, vw: 390, sw: 1200, swc: true };
+    fit.handleTopDocSignal(wide);
+    assert.equal(fit.fitMode(), false);
+    typing = false;
+    fit.handleTopDocSignal(wide);
     assert.equal(fit.fitMode(), true);
   });
 });
