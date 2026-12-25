@@ -16,6 +16,7 @@ import './kbd-autofocus.js';          // side-effect: defines window.PopcornKbd
 import { dbg, KBD_LOG, KBD_SID } from './kbd/diag.js';  // boot marks — same (bundled) diag instance as kbd, one /klog sid
 import { DESKTOP } from './kbd/env.js';
 import { onLifecycleAck, postToHost, reportInteraction, sayHello } from './kbd/host-bridge.js';
+import { createKeptFrame } from './kbd/kept-frame.js';
 import { fbTarget, FB_MAX } from './kbd/fbtarget.js';
 import { configureEncryptedControl, encryptedTransportRequested, viewerFetch } from './kbd/liveview-transport.js';
 
@@ -93,6 +94,7 @@ window.__pcnFill = magnify && params.get('fill') !== '0';
 window.__pcnFbScale = 1;
 window.__pcnFbTarget = (w, h) => fbTarget(w, h, window);
 const screen = document.getElementById('screen');
+const keptFrame = createKeptFrame({ screen });
 
 // noVNC converts browser events to canvas-local coordinates before calling these
 // private methods. A CSS fill transform makes those coordinates visual pixels,
@@ -204,6 +206,42 @@ document.addEventListener('visibilitychange', () => traceView(document.hidden ? 
 // on-device capture. Reads a few canvas pixels every 100ms until real content
 // replaces the #111 background; self-terminates at 20s.
 let firstPaintConnection = 0;
+// Keep the last picture across a reconnect (kbd/kept-frame.js). noVNC detaches the
+// canvas inside _disconnect(), before it reports 'disconnect', so capture there.
+function installKeptFrame(instance) {
+  const disconnect = instance._disconnect;
+  if (typeof disconnect !== 'function') return;
+  instance._disconnect = function (...args) {
+    // Skip a connection that never painted: its canvas is blank.
+    if (reconnect && !intentionalDisconnect && connected && this === rfb && paintedConnection === rfbConnection) keptFrame.capture();
+    return disconnect.apply(this, args);
+  };
+  // markFirstPaint cannot recognise a page that is itself near #111, so a complete
+  // update that carried page pixels also counts, after a short head start for it.
+  const rect = instance._handleDataRect, update = instance._framebufferUpdate;
+  if (typeof rect !== 'function' || typeof update !== 'function') return;
+  let sawPixels = false, done = false;
+  instance._handleDataRect = function (...args) {
+    const ok = rect.apply(this, args);
+    if (ok) sawPixels = true;
+    return ok;
+  };
+  instance._framebufferUpdate = function (...args) {
+    const ok = update.apply(this, args);
+    if (ok && sawPixels && !done && this === rfb && connected) {
+      done = true;
+      const connection = rfbConnection;
+      window.setTimeout(() => { if (connected && connection === rfbConnection) notePainted(connection, 'update'); }, 1000);
+    }
+    return ok;
+  };
+}
+let paintedConnection = 0;
+function notePainted(connection, reason) {
+  paintedConnection = connection;
+  keptFrame.release(reason);
+}
+
 function markFirstPaint(connection) {
   if (firstPaintConnection === connection) return;
   const t0 = performance.now();
@@ -219,6 +257,7 @@ function markFirstPaint(connection) {
           const d = ctx.getImageData(x, y, 1, 1).data; // #111 == (17,17,17)
           if (Math.abs(d[0] - 17) > 8 || Math.abs(d[1] - 17) > 8 || Math.abs(d[2] - 17) > 8) {
             firstPaintConnection = connection;
+            notePainted(connection, 'first-frame');
             dbg('rfb first-frame conn=' + connection + ' wait=' + Math.round(performance.now() - t0) + 'ms fb=' + w + 'x' + h);
             // An embedder gates its "stream is live" UI on real pixels, not on the
             // handshake — a connected-but-blank canvas must stay behind its loading
@@ -355,6 +394,7 @@ async function connect() {
     credentials: { password },
   });
   installPointerTransformFix(rfb);
+  installKeptFrame(rfb);
   // Bound the framebuffer size noVNC asks the X server for. _screenSize()
   // returns getBoundingClientRect(#screen) in CSS px and sends it verbatim as
   // SetDesktopSize, which browser page zoom inflates wildly — at 25% zoom a
@@ -481,10 +521,13 @@ async function connect() {
     if (connectWatchdog !== null) { window.clearTimeout(connectWatchdog); connectWatchdog = null; }
     const willReconnect = reconnect && !intentionalDisconnect;
     disconnectedAt = performance.now();
+    if (!willReconnect) keptFrame.drop('ended');
     dbg('rfb disconnect conn=' + rfbConnection + ' connected=' + (everConnected ? 1 : 0) + ' willReconnect=' + (willReconnect ? 1 : 0));
     // willReconnect lets the host distinguish a recoverable blip (show its
     // reconnecting overlay, keep the session) from a real teardown.
-    postLifecycle('POPCORN_DISCONNECT', { willReconnect, everConnected, connection: rfbConnection });
+    // keptFrameMs tells it how long the last picture stays up (0: none), so it need
+    // not cover the frame until then. Older hosts ignore the field.
+    postLifecycle('POPCORN_DISCONNECT', { willReconnect, everConnected, connection: rfbConnection, keptFrameMs: keptFrame.remainingMs() });
     // A failure before the FIRST successful handshake is the data-saver /
     // blocked-WS signature (Opera's proxy drops the socket fast, so noVNC
     // fires disconnect almost immediately). Surface the overlay after a
@@ -549,6 +592,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', (event) => {
   if (event && event.persisted) return; // frozen, not unloaded — it can come back
   intentionalDisconnect = true;
+  keptFrame.drop('unload');
   if (rfb) rfb.disconnect();
 });
 
