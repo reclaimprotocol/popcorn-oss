@@ -516,6 +516,11 @@ export function createFit({
     return target > state.vw ? target : 0;
   }
 
+  // The page whose right overflow is not confirmed yet, and since when.
+  const OPEN_DECISION_COVER_MS = 1200;
+  let openPid = null;
+  let openSince = 0;
+
   function handleTopDocSignal(state) {
     if (!(MAGNIFY && typeof state.pid === 'string')) return;
     const navChanged = state.pid !== lastPid;
@@ -653,7 +658,18 @@ export function createFit({
       // Right overflow waits until the content script confirms it has lasted
       // (swc, see content.js swConfirmed).
       if (olTarget === 0 && swTarget > 0 && state.swc !== true) {
-        return; // the decision is still open, so the load cover stays up
+        // The decision is still open. Hold the load cover for a moment, because most
+        // pages settle at once, then show the page at the phone width: a slow page
+        // can take many seconds to confirm, and a real browser shows it meanwhile.
+        if (openPid !== state.pid) { openPid = state.pid; openSince = nowMs(); }
+        if (nowMs() - openSince >= OPEN_DECISION_COVER_MS) fitDecisionPending = false;
+        return;
+      }
+      // A late fit re-lays the page out. Never do that under a user who is typing;
+      // the next report after the keyboard closes tries again.
+      if (olTarget === 0 && swTarget > 0 && getKeyboardActive()) {
+        fitDecisionPending = false;
+        return;
       }
       if (target > 0) {
         // A left-clip fit opens zoomed OUT, matching the ?fixedw path: the target is
