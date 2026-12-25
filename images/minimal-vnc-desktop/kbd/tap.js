@@ -18,7 +18,7 @@
 import { isAndroid, isIOS, isTouch, STATELESS, TOUCH_INPUT, nowMs } from './env.js';
 import { dbg, KBD_DEBUG } from './diag.js';
 import { DISMISS_MAX_MS } from './latency.js';
-import { showTapRipple } from './ripple.js';
+import { pressTapRipple, moveTapRipple, releaseTapRipple, cancelTapRipple } from './ripple.js';
 import { reportInteraction } from './host-bridge.js';
 import { formatPoint, formatRects } from './diag-geometry.js';
 import { e2e } from './e2e.js';
@@ -154,6 +154,7 @@ export function createTap({
     if (onMagButton(e.target)) return; // let the magnify button handle its own tap
     if (onDialogSheet && onDialogSheet(e.target)) return; // dialog sheet owns its taps
     const n = e.touches ? e.touches.length : 1;
+    if (n > 1) cancelTapRipple(); // a pinch is not a tap
     if (isTouch) {
       if (n === 2) {
         // A normal two-finger gesture belongs to the remote website whenever the
@@ -237,10 +238,9 @@ export function createTap({
     if (e.touches && e.touches.length > 1) { tapStart = null; return; }
     const t = e.changedTouches ? e.changedTouches[0] : e;
     if (!t) return;
-    // Instant local feedback at the touch point (drawn this frame, before any
-    // remote round-trip). Only within the stream, so it doesn't fire on the
+    // Local feedback at the touch point, without waiting for a remote round-trip. Only within the stream, so it doesn't fire on the
     // off-screen proxy or viewer chrome.
-    if (withinScreen(e.target)) showTapRipple(t.clientX, t.clientY);
+    if (withinScreen(e.target)) pressTapRipple(t.clientX, t.clientY);
     tapStart = { t: nowMs(), x: t.clientX, y: t.clientY, target: e.target, moved: false };
   }
 
@@ -306,6 +306,8 @@ export function createTap({
 
   function onTouchMove(e) {
     lastTouchAt = nowMs();
+    const moved = e.touches && e.touches[0];
+    if (moved) moveTapRipple(moved.clientX, moved.clientY);
     if (onMagButton(e.target)) return;
     if (onDialogSheet && onDialogSheet(e.target)) return;
     if (isTouch) {
@@ -352,6 +354,7 @@ export function createTap({
 
   function onTouchEnd(e) {
     lastTouchAt = nowMs();
+    releaseTapRipple(); // a scroll or pinch already cancelled it
     // Leg 0 of the input->paint trace: the finger left the glass. Stamped here,
     // before any of our own queuing, so the measured total is the latency the user
     // actually felt rather than the one our transports account for. No-op unless
@@ -718,6 +721,7 @@ export function createTap({
     document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
     document.addEventListener('touchend', onTouchEnd, { capture: true, passive: true });
     document.addEventListener('touchcancel', (e) => {
+      cancelTapRipple();
       if (isTouch) {
         vt.clearGesture(); endPinch(); // null-out FIRST, then the settling snap+compose
         if (TOUCH_INPUT) { cancelPendingMove(); sendTouch('cancel', []); remoteTouchActive = false; }
