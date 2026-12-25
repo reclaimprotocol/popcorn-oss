@@ -158,7 +158,12 @@ cleanup() {
       kill "$pid" 2>/dev/null || true
     fi
   done
-  wait 2>/dev/null || true
+  # Name the children: a bare `wait` also waits for the `tee` behind
+  # setup_logging, which only ends when this shell does, so the pod would stay
+  # until the kubelet's SIGKILL (30 s) on every session end.
+  if (( ${#pids[@]} > 0 )); then
+    wait "${pids[@]}" 2>/dev/null || true
+  fi
 }
 
 trap cleanup EXIT INT TERM
