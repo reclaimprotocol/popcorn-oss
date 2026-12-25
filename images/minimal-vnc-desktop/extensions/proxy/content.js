@@ -151,6 +151,36 @@
     'text', 'search', 'email', 'url', 'tel', 'password', 'number', ''
   ]);
 
+  // Would Tab from this input land on another field of the same form? Published as a
+  // yes/no only. Chromium labels Enter "Next" by a similar rule (FocusController::
+  // NextFocusableElementForIme) but focuses the field directly, skipping links and
+  // buttons. We can only send Tab, so anything else on the way, or an order we
+  // cannot be sure of, is a "no" and Enter keeps submitting.
+  const TAB_STOPS = 'a[href],area[href],button,input,select,textarea,summary,iframe,object,embed,' +
+    'audio[controls],video[controls],[tabindex],[contenteditable]:not([contenteditable="false"])';
+  const NEXT_FIELD_SCAN_MAX = 400;
+  function nextFieldFollows(el) {
+    try {
+      if (el.tagName !== 'INPUT' || el.getRootNode() !== document || el.tabIndex !== 0) return false;
+      for (const n of document.querySelectorAll('[tabindex]')) if (n.tabIndex > 0) return false;
+      const walk = document.createTreeWalker(document.documentElement, 1 /* SHOW_ELEMENT */);
+      walk.currentNode = el;
+      for (let i = 0, n; i < NEXT_FIELD_SCAN_MAX && (n = walk.nextNode()); i++) {
+        if (n.shadowRoot) return false;
+        if (!n.matches(TAB_STOPS) || (n.tabIndex < 0 && !n.isContentEditable) || n.matches(':disabled') || n.closest('[inert]')) continue;
+        const r = n.getBoundingClientRect();
+        if (n.getClientRects().length === 0 || getComputedStyle(n).visibility !== 'visible') continue;
+        // Tab would land here. A field nobody can see (a honeypot, the password of a
+        // later step) is not a next field.
+        if (r.width < 2 || r.height < 2 || n.closest('[aria-hidden="true"]')) return false;
+        const field = n.tagName === 'SELECT' || n.tagName === 'TEXTAREA' ||
+          (n.tagName === 'INPUT' && KEYBOARD_INPUT_TYPES.has((n.type || 'text').toLowerCase()));
+        return field && !n.readOnly && n.form === el.form;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function isEditable(el) {
     if (!el || el.nodeType !== 1) return false;
     if (el.isContentEditable) return true;
@@ -907,6 +937,7 @@
         tag: el.tagName,
         inputMode: hint('inputmode'),
         enterKeyHint: hint('enterkeyhint'),
+        nextField: nextFieldFollows(el) || undefined,
         autoComplete: hint('autocomplete'),
         // name/placeholder are the only signals on a field like Kaggle's sign-in
         // (<input type="text" autocomplete="on" name="email">): type says nothing and

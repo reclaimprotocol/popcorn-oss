@@ -17,7 +17,8 @@
 // Own state (remoteClipboardText / pendingLocalWrite) lives here.
 
 import { dbg } from './diag.js';
-import { isSafari, nowMs } from './env.js';
+import { isAndroid, isSafari, nowMs } from './env.js';
+import { wantsNextKey } from './ime-hints.js';
 import { ALL_MODIFIER_KEYSYMS } from './keys.js';
 
 export function createClipboard({
@@ -77,11 +78,35 @@ export function createClipboard({
   // enterkeyhint="next"/"previous" wants field navigation, not a submit. Honor
   // that so multi-field forms advance instead of prematurely firing Enter; every
   // other hint (search/go/send/done/none) is a real Enter the remote interprets.
+  //
+  // Our own "Next" (the site gave no hint) sends Tab only while the key also says so:
+  // the label is set when a field is focused, and the form can change after that.
+  // Until the remote reports the new field, a double press is one press, and a later
+  // one is a plain Enter, so it can never tab past the field the user is now in.
+  const NEXT_DOUBLE_MS = 400;
+  const NEXT_CONFIRM_MS = 3000;
+  let nextFrom = null; // {key, t} of the last derived Next
+
+  function sendNextKey() {
+    const key = getFocusKey();
+    const since = nextFrom && nextFrom.key === key ? nowMs() - nextFrom.t : Infinity;
+    if (since < NEXT_DOUBLE_MS) return;
+    if (since < NEXT_CONFIRM_MS) { sendSpecialKey('Enter'); return; }
+    nextFrom = { key, t: nowMs() };
+    sendSpecialKey('Tab');
+  }
+
+  function nextKeyShown(hints) {
+    const proxy = getProxy();
+    return isAndroid && wantsNextKey(hints) && !!proxy && proxy.getAttribute('enterkeyhint') === 'next';
+  }
+
   function sendActionKey() {
     const hints = getHints();
     const ekh = ((hints && hints.enterKeyHint) || '').toLowerCase();
     if (ekh === 'next') { sendSpecialKey('Tab'); return; }
     if (ekh === 'previous') { sendShiftTab(); return; }
+    if (nextKeyShown(hints)) { sendNextKey(); return; }
     sendSpecialKey('Enter');
   }
 
