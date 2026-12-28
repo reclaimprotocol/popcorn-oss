@@ -3,7 +3,10 @@ import { clients } from './schema';
 import { eq } from 'drizzle-orm';
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
+import { createSecretVerifier } from './secret-verifier';
 import type { ClientCredentials, Client } from './types';
+
+const verifySecret = createSecretVerifier();
 
 export const ClientService = {
   async createClient(name: string, allowedClusters: string[] | null = []): Promise<ClientCredentials> {
@@ -62,7 +65,7 @@ export const ClientService = {
       }
 
       // Validate the secret
-      const valid = await bcrypt.compare(clientSecret, client.secretHash);
+      const valid = await verifySecret(clientId, clientSecret, client.secretHash);
 
       if (valid) {
         console.log(`✅ Valid credentials for client: ${clientId}`);
