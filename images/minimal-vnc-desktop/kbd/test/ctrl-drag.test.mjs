@@ -8,7 +8,7 @@
 // localStorage persistence) are covered by the on-device harness instead.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installGlobals } from './stub-dom.mjs';
+import { installGlobals, advanceClock, createdElements } from './stub-dom.mjs';
 
 // controls.js sits in the kbd/ graph, whose leaf (env.js) reads `window` at module
 // init — so the globals have to exist before the import, exactly as in every other
@@ -16,7 +16,8 @@ import { installGlobals } from './stub-dom.mjs';
 // module load.
 installGlobals('ios', { search: '?magnify=1' });
 const { clampCtrlLift, snapCtrlSide, CTRL_BASE_BOTTOM, DRAG_SLOP,
-        keyboardInset, ctrlPasteBottom } = await import('../controls.js');
+        keyboardInset, ctrlPasteBottom, createControls, isRetap,
+        CTRL_DOCK, CTRL_FULL, RETAP_MS, RETAP_PX } = await import('../controls.js');
 
 test('no drag means no offset', () => {
   assert.equal(clampCtrlLift(0, 800), 0);
@@ -116,4 +117,65 @@ test('the drag threshold is big enough to survive a normal tap wobble', () => {
   // A finger never holds perfectly still on a 44px target; too small a slop would
   // turn taps into drags and swallow the button's action.
   assert.ok(DRAG_SLOP >= 6 && DRAG_SLOP <= 16, `DRAG_SLOP=${DRAG_SLOP} is in a sane range`);
+});
+
+// ---- docked at rest ------------------------------------------------------------
+function controls({ raised = [] } = {}) {
+  let kb = false;
+  const c = createControls({
+    getKeyboardActive: () => kb, isZoomed: () => false, toggleMagnify() {},
+    raiseKeyboard: (r) => { raised.push(r); kb = true; }, dismissKeyboard() { kb = false; },
+    focusClosestInput() {}, getRemoteFocusKey: () => null, insertPastedText() {},
+    getProxy: () => null, setAllowBlur() {}, setKeyboardActive(v) { kb = v; },
+  });
+  c.makeMagnifyButton();
+  const btn = createdElements.filter((e) => e.id === '__pcn_kbd').pop();
+  return { c, btn };
+}
+
+test('at rest the keyboard button leaves a bottom-corner page button uncovered', () => {
+  const { btn } = controls();
+  assert.equal(btn.style.width, CTRL_DOCK.size + 'px');
+  assert.equal(btn.style.right, '0px');
+  assert.equal(btn.style.display, 'flex', 'still on screen');
+});
+
+test('one tap on the docked button raises the keyboard', () => {
+  const raised = [];
+  const { btn } = controls({ raised });
+  btn._listeners.click.forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+  assert.deepEqual(raised, ['button']);
+});
+
+test('tapping one spot twice with no keyboard brings the full button back for a while', () => {
+  const { c, btn } = controls();
+  c.noteContentTap(100, 200, false);
+  assert.equal(btn.style.width, CTRL_DOCK.size + 'px', 'one tap is not enough');
+  advanceClock(1000);
+  c.noteContentTap(104, 203, false);
+  assert.equal(btn.style.width, CTRL_FULL.size + 'px');
+  assert.equal(btn.style.right, CTRL_FULL.inset + 'px');
+  advanceClock(9000);
+  c.updateControlButtons();
+  assert.equal(btn.style.width, CTRL_DOCK.size + 'px', 'docks again');
+});
+
+test('a tap that raised the keyboard, moved away or came late is not a repeat', () => {
+  const { c, btn } = controls();
+  c.noteContentTap(100, 200, false);
+  c.noteContentTap(100, 200, true);
+  c.noteContentTap(100, 200, false);
+  assert.equal(btn.style.width, CTRL_DOCK.size + 'px');
+  const p = { x: 10, y: 10, t: 0 };
+  assert.equal(isRetap(p, { x: 10 + RETAP_PX + 1, y: 10, t: 5 }), false);
+  assert.equal(isRetap(p, { x: 10, y: 10, t: RETAP_MS + 1 }), false);
+  assert.equal(isRetap(null, p), false);
+});
+
+test('repeated taps in the corner the full buttons would cover do not grow them', () => {
+  const { c, btn } = controls();
+  const x = window.innerWidth - 30, y = window.innerHeight - 30;
+  c.noteContentTap(x, y, false);
+  c.noteContentTap(x, y, false);
+  assert.equal(btn.style.width, CTRL_DOCK.size + 'px');
 });

@@ -776,6 +776,7 @@ import { createFbScaleWatch, FBSCALE_MODE } from './kbd/fbscale.js';
     sendTouch, sendPointerClick, collectPoints, queueMove, cancelPendingMove,
     flushPendingMove: tc.flushPendingMove,
     touchToRemote,
+    noteContentTap: controls.noteContentTap,
     onMagButton: (t) => onMagButton(t),        // controls alias (defined earlier — arrow for uniform deferral)
     describeNativeSelectAt: (x, y) => (nativeSelect ? nativeSelect.describeAt(x, y) : '-'),
     onDialogSheet: (t) => (nativeSelect && nativeSelect.owns(t)) ||
