@@ -15,7 +15,8 @@ Do not duplicate request and response examples in this component README.
 
 ## Responsibilities
 
-- authenticate client ID/client secret requests;
+- authenticate client ID/client secret requests (a successful secret check is
+  reused for up to 60 seconds; client status is read on every request);
 - enforce each client's cluster allowlist;
 - route session operations to enabled regional pool managers;
 - keep x402-only regions separate from credentialed-client placement;
