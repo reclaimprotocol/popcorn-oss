@@ -42,9 +42,11 @@ function el({ left, width, height = 20, tag = 'div', text = '', position = 'stat
   };
 }
 
-function page({ scrollX = 0, scrollWidth = 0, clientWidth = 0, elements = [] }) {
+function page({ scrollX = 0, scrollWidth = 0, clientWidth = 0, elements = [], loadedAt = 1, resources = [] }) {
+  // Page clock: load finished long before the test starts, unless a case says otherwise.
+  const perf = { loadedAt, resources };
   let frame = null;
-  let now = 1000;
+  let now = 100000;
   const timers = [];
   const window = { scrollX, innerWidth: clientWidth };
   const document = {
@@ -54,7 +56,7 @@ function page({ scrollX = 0, scrollWidth = 0, clientWidth = 0, elements = [] }) 
   };
   const api = new Function(
     'window', 'document', 'getComputedStyle', 'requestAnimationFrame', 'scheduleReport',
-    'Date', 'setTimeout', 'clearTimeout',
+    'Date', 'setTimeout', 'clearTimeout', 'performance',
     WIDTH_SRC + '\n' + OVERFLOW_SRC + '\nreturn { docScrollWidth, swConfirmed, overflowStats };',
   )(
     window, document,
@@ -64,8 +66,12 @@ function page({ scrollX = 0, scrollWidth = 0, clientWidth = 0, elements = [] }) 
     { now: () => now },
     (cb, ms) => { timers.push(ms); return timers.length; },
     () => {},
+    {
+      now: () => now,
+      getEntriesByType: (type) => (type === 'navigation' ? [{ loadEventEnd: perf.loadedAt }] : perf.resources.map((responseEnd) => ({ responseEnd }))),
+    },
   );
-  return { ...api, document, timers, paint: () => frame && frame(), advance: (ms) => { now += ms; } };
+  return { ...api, perf, document, timers, paint: () => frame && frame(), advance: (ms) => { now += ms; } };
 }
 
 test('sw waits for the first frame, when the page has applied its own scroll', () => {
@@ -163,4 +169,39 @@ test('a page that settles before the deadline starts over', () => {
   assert.equal(p.swConfirmed(402), false, 'the re-measure finds it fitting');
   assert.equal(p.swConfirmed(712), false, 'wide again: a new wait');
   assert.equal(p.timers.length, 2);
+});
+
+test('overflow while the page is still starting up is not confirmed', () => {
+  // Steam's login: wide from its first second until 1.7s after the load event.
+  const p = page({ scrollWidth: 652, clientWidth: 412, loadedAt: 0 });
+  p.paint();
+  assert.equal(p.swConfirmed(652), false);
+  p.advance(9000);
+  assert.equal(p.swConfirmed(652), false, 'not loaded yet');
+  p.perf.loadedAt = 109000;
+  p.advance(1700);
+  assert.equal(p.swConfirmed(652), false, 'scripts are still running');
+  assert.equal(p.swConfirmed(412), false, 'the page settled to the phone width');
+  assert.ok(p.timers.length >= 3, 'each open measurement schedules another');
+});
+
+test('a page that stays wide after startup is confirmed', () => {
+  const p = page({ scrollWidth: 1200, clientWidth: 412, loadedAt: 100000, resources: [102500] });
+  p.paint();
+  p.swConfirmed(1200);
+  p.advance(3200);
+  assert.equal(p.swConfirmed(1200), false, 'a resource has just arrived');
+  p.advance(1000);
+  assert.equal(p.swConfirmed(1200), true);
+});
+
+test('a page that polls or never finishes loading is still confirmed in the end', () => {
+  const polling = page({ scrollWidth: 1200, clientWidth: 412, loadedAt: 100000, resources: [107900] });
+  polling.paint(); polling.swConfirmed(1200); polling.advance(8000);
+  assert.equal(polling.swConfirmed(1200), true);
+  const hanging = page({ scrollWidth: 1200, clientWidth: 412, loadedAt: 0 });
+  hanging.paint(); hanging.swConfirmed(1200); hanging.advance(29000);
+  assert.equal(hanging.swConfirmed(1200), false);
+  hanging.advance(1000);
+  assert.equal(hanging.swConfirmed(1200), true);
 });

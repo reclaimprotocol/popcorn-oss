@@ -494,7 +494,32 @@
   // fits to right overflow only once this is set. A re-measure is scheduled for the
   // deadline, so a page that settles without any mutation, scroll or resize (a CSS
   // transition) is still measured again before it can be confirmed.
+  //
+  // A second is not enough while the page is still starting up. Steam's login
+  // declares width=device-width and fits a phone, but its scripts first lay out the
+  // desktop menu and search box: 652px wide at a 412px viewport until 0.8-1.7s AFTER
+  // the load event, about 10s in all on a 3 Mbps link. So overflow also has to
+  // outlast the page's own startup (see pageSettled). Until then the page stays at
+  // the phone width, which is what a real phone browser shows.
   const SW_CONFIRM_MS = 1000;
+  const SETTLE_AFTER_LOAD_MS = 3000;   // the least time scripts get after load
+  const SETTLE_QUIET_MS = 1500;        // and no resource may have just arrived
+  const SETTLE_LOADED_CAP_MS = 8000;   // a page that polls never goes quiet
+  const SETTLE_NEVER_LOADS_MS = 30000; // nor does every page fire load
+  function pageSettled(wideForMs) {
+    try {
+      const nav = performance.getEntriesByType('navigation')[0];
+      const loadedAt = (nav && nav.loadEventEnd) || 0;
+      if (!(loadedAt > 0)) return wideForMs >= SETTLE_NEVER_LOADS_MS;
+      const now = performance.now();
+      if (now - loadedAt >= SETTLE_LOADED_CAP_MS) return true;
+      if (now - loadedAt < SETTLE_AFTER_LOAD_MS) return false;
+      const resources = performance.getEntriesByType('resource');
+      let last = 0;
+      for (let i = 0; i < resources.length; i++) last = Math.max(last, resources[i].responseEnd || 0);
+      return now - last >= SETTLE_QUIET_MS;
+    } catch (_) { return true; }
+  }
   let wideSince = 0;
   let wideTimer = null;
   function swConfirmed(sw) {
@@ -504,12 +529,16 @@
       return false;
     }
     const now = Date.now();
-    if (!wideSince) {
-      wideSince = now;
+    const first = !wideSince;
+    if (first) wideSince = now;
+    const wideFor = now - wideSince;
+    if (wideFor >= SW_CONFIRM_MS && pageSettled(wideFor)) return true;
+    // Measure again later even if the page never mutates, scrolls or resizes.
+    if (first || wideFor >= SW_CONFIRM_MS) {
       clearTimeout(wideTimer);
       wideTimer = setTimeout(() => { overflowDirty = true; scheduleReport(); }, SW_CONFIRM_MS);
     }
-    return now - wideSince >= SW_CONFIRM_MS;
+    return false;
   }
 
   // sb — px left until the top document's scroll BOTTOM (0 = at the bottom, or
