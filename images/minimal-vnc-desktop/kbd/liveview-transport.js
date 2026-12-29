@@ -71,12 +71,15 @@ class EncryptedControlManager {
       return Promise.resolve(this.channel);
     }
     if (this.connecting) return this.connecting;
+    this.channel = null; // closing or closed: its late events must not touch the next one
     this.connecting = Promise.resolve().then(() => this.connect()).then((channel) => {
       this.connecting = null;
       this.channel = channel;
       channel.onmessage = (event) => this.receive(event.data);
-      channel.onclose = (event) => this.down(event || {});
-      channel.onerror = (event) => this.down(event || {});
+      // An abandoned channel can report its close long after it was replaced.
+      const down = (event) => { if (this.channel === channel) this.down(event || {}); };
+      channel.onclose = down;
+      channel.onerror = down;
       this.sendEnvelope('hello', { mirror: this.mirror }, false);
       const queued = this.outbox;
       this.outbox = [];

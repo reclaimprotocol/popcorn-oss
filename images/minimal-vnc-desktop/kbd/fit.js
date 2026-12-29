@@ -160,7 +160,7 @@ export function createFit({
     try {
       coverEl = document.createElement('div');
       coverEl.id = '__pcn_cover';
-      coverEl.style.cssText = 'position:fixed;inset:0;background:#111;z-index:2147483645;' +
+      coverEl.style.cssText = 'position:fixed;inset:0;background:#111;z-index:2147483644;' +
         'opacity:1;transition:opacity .2s ease-out;pointer-events:none;';
       (document.body || document.documentElement).appendChild(coverEl);
     } catch (_) {}

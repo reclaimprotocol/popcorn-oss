@@ -307,9 +307,17 @@ export function createTouchChannel({ getRfb, getScreenElement, getViewport, getR
     }
   }
 
+  // See signal.js abandon(): taps sent into a dead socket vanish silently.
+  function abandon() {
+    const s = inputSock;
+    if (!s || s.readyState !== WebSocket.OPEN) return;
+    try { s.close(); } catch (_) {}
+    if (inputSock === s && s.onclose) s.onclose();
+  }
+
   return {
     connectInput, sendTouch, sendPointerClick, touchToRemote, collectPoints,
-    queueMove, cancelPendingMove, flushPendingMove, kick,
+    queueMove, cancelPendingMove, flushPendingMove, kick, abandon,
     getInputSock: () => inputSock,
     inputReady: () => !!inputSock && inputSock.readyState === WebSocket.OPEN,
     gestureID: () => gestureID,

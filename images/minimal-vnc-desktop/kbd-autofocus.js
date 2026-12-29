@@ -1333,5 +1333,8 @@ import { createFbScaleWatch, FBSCALE_MODE } from './kbd/fbscale.js';
     },
     toggle: toggleKeyboard,
     preconnectInput() { tc.connectInput(); },
+    // The pixel stream proved the link dead: replace the two side channels as well.
+    // Close both before redialling, because encrypted mode shares one channel.
+    linkDead() { if (!initialized) return; sig.abandon(); tc.abandon(); kickReconnects(); },
   };
 })();
