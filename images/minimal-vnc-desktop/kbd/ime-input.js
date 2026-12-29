@@ -43,6 +43,7 @@ export function createImeInput({
 
   let lastSentValue = '';        // what we've already forwarded to the remote
   let pendingBackspaceTimer = null; // Indic 'Unidentified' deferred backspace
+  let pendingBackspaceAmbiguous = false; // EC path: armed by 'Unidentified', not a real Backspace key
   let isComposing = false;
   let composedSuppressed = false; // <input> path withheld composing sends (slow link)
   let ecSuppressed = false;       // EC path withheld composing sends (slow link)
@@ -740,6 +741,7 @@ export function createImeInput({
       // the old exemption left it dead on every password and OTP field.
       if (pendingBackspaceTimer !== null) clearTimeout(pendingBackspaceTimer);
       deferBackspace();
+      pendingBackspaceAmbiguous = e.key === 'Unidentified';
       return;
     }
     // Composition owns Enter/Escape/Space (commit/dismiss candidate) — don't
@@ -747,10 +749,24 @@ export function createImeInput({
     if (e.isComposing || e.keyCode === 229) return;
     if (handleCaretKey(e)) return;
     switch (e.key) {
-      case 'Enter': e.preventDefault(); sendActionKey(); resetEC(); return;
+      case 'Enter': e.preventDefault(); settleBackspaceBeforeEnter(); sendActionKey(); resetEC(); return;
       case 'Tab': e.preventDefault(); sendSpecialKey('Tab'); resetEC(); return;
       case 'Escape': e.preventDefault(); toggleKeyboard(); return;
     }
+  }
+
+  // Gboard's newline key is ONE press reported as two keydowns: 'Unidentified' with
+  // an empty textupdate, then 'Enter' (captured, Android 16 / Chrome 133). The first
+  // half looks exactly like a phantom delete, so its deferred Backspace fired 90ms
+  // after the Enter and ate the last character, or the new line in a textarea.
+  // The Enter proves what that key was: drop the Backspace. Not judged by the time
+  // between the two: a busy phone stretches it, and guessing wrong submits a
+  // shortened value. A real Backspace key still goes out, ahead of the Enter.
+  function settleBackspaceBeforeEnter() {
+    if (pendingBackspaceTimer === null) return;
+    clearTimeout(pendingBackspaceTimer);
+    pendingBackspaceTimer = null;
+    if (!pendingBackspaceAmbiguous) sendSpecialKey('Backspace');
   }
 
   function deferBackspace() {
