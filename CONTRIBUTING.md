@@ -1,6 +1,6 @@
 # Contributing to Popcorn
 
-Thanks for helping improve Popcorn. This project is preparing for a public open source release, so please keep issues, pull requests, and documentation safe to share publicly.
+Thanks for helping improve Popcorn. Please keep issues, pull requests, and documentation safe to share publicly.
 
 ## Before You Start
 
@@ -37,5 +37,5 @@ repository instead.
 
 ## License
 
-Popcorn is released under the MIT License. By contributing, you agree that your
-contribution is provided under the repository's [LICENSE](LICENSE).
+Popcorn is released under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
+By contributing, you agree to license your contribution under the same terms.
