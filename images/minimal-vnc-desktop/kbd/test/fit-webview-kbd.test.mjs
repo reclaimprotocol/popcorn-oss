@@ -119,3 +119,29 @@ test('the keyboard-shrunk height never defines the remote viewport, whoever asks
   await sleep(50);
   assert.equal(emulates.at(-1).height, 700, 'real height changes still reach the remote');
 });
+
+// Android Back hides the keyboard without blurring the proxy, so an embedded viewer
+// can still believe the keyboard is up when the phone is rotated. Measured on an
+// emulator (Android 16, Chrome 133): framebuffer 863x304, remote page 863x783, and a
+// tap aimed at y=150 landed at y=387.
+test('a rotation while the keyboard is believed up uses the new height, not the old orientation height', async () => {
+  setViewport(W, H_OPEN);
+  const { fit, screen, setKeyboardActive } = makeFit();
+  fit.startMagnify();
+  await sleep(120);
+  setKeyboardActive(true);
+  emulates.length = 0;
+
+  setViewport(H_OPEN, W);
+  screen.offsetWidth = H_OPEN; screen.offsetHeight = W;
+  fit.refreshAfterVisibility({ w: H_OPEN, h: W }); // what the geometry watcher calls
+  assert.equal(emulates.at(-1).width, H_OPEN);
+  assert.equal(emulates.at(-1).height, W, 'remote height follows the rotation');
+
+  // Rotating back with an adjustResize keyboard still up: the portrait height is
+  // known, so the shrunken one must not reach the remote.
+  setViewport(W, H_KBD);
+  screen.offsetWidth = W; screen.offsetHeight = H_KBD;
+  fit.refreshAfterVisibility({ w: W, h: H_KBD });
+  assert.equal(emulates.at(-1).height, H_OPEN);
+});

@@ -407,9 +407,18 @@ export function createFit({
   // keyboard. The window-resize path guards itself, but pushEmulate has other
   // callers (the connect-time settle retries, the geometry watcher, fbscale), so
   // the invariant belongs here where the height is chosen.
+  //
+  // That height only holds for the WIDTH it was seen at. A keyboard never changes
+  // the width; a rotation does, and "keyboard up" can outlive the keyboard (Android
+  // Back hides it without a blur, which an embedded viewer may never hear about).
+  // Reusing the portrait height in landscape made the remote page taller than its
+  // framebuffer, so every tap landed too low.
+  const NO_KBD_WIDTH_SLACK = 8; // px, same tolerance as kbd-detect's rotation guard
+  let lastNoKbdW = 0;
   let lastNoKbdH = 0;
-  function stableEmulateHeight(h) {
-    if (!getKeyboardActive()) { lastNoKbdH = h; return h; }
+  function stableEmulateHeight(w, h) {
+    if (!getKeyboardActive()) { lastNoKbdW = w; lastNoKbdH = h; return h; }
+    if (Math.abs(w - lastNoKbdW) > NO_KBD_WIDTH_SLACK) return h;
     return lastNoKbdH > h ? lastNoKbdH : h;
   }
 
@@ -422,7 +431,7 @@ export function createFit({
     }
     const screen = getScreenElement();
     let width = Math.max(1, Math.round((screen && screen.offsetWidth) || window.innerWidth));
-    let height = stableEmulateHeight(Math.max(1, Math.round((screen && screen.offsetHeight) || window.innerHeight)));
+    let height = stableEmulateHeight(width, Math.max(1, Math.round((screen && screen.offsetHeight) || window.innerHeight)));
     // Emulate at the SAME target rfb._screenSize sizes the framebuffer to (viewer.js
     // __pcnFbTarget): the kiosk-capped size (default), or the window-aspect rect
     // fitted in the cap (?fill=1). Sharing the one function keeps CDP layout ==
