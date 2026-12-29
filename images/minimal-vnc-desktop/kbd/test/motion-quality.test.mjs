@@ -54,10 +54,36 @@ test('slow link: forwarded scroll lowers quality, restored ~300ms after release'
   const screen = makeScreen();
   assert.equal(rfb.qualityLevel, 9, 'starts at configured quality');
   scroll(screen, 400, 250);
-  assert.equal(rfb.qualityLevel, 6, 'lowered while the forwarded scroll is in flight');
+  assert.equal(rfb.qualityLevel, 2, 'lowered while the forwarded scroll is in flight');
   release(screen, 250);
   await sleep(120);
-  assert.equal(rfb.qualityLevel, 6, 'still low within the settle debounce (fling tail)');
+  assert.equal(rfb.qualityLevel, 2, 'still low within the settle debounce (fling tail)');
   await sleep(300);
   assert.equal(rfb.qualityLevel, 9, 'restored to configured quality after motion settles');
+});
+
+test('levels follow the link, and typing keeps its own level after a scroll', async () => {
+  const { createQuality } = await import('../quality.js');
+  const rfb = { qualityLevel: 8 };
+  const q = createQuality({ getRfb: () => rfb });
+  q.lower();
+  assert.equal(rfb.qualityLevel, 6, 'typing level on a slow link');
+  q.noteMotion();
+  assert.equal(rfb.qualityLevel, 2, 'motion goes lower');
+  await sleep(350);
+  assert.equal(rfb.qualityLevel, 6, 'back to the typing level, not to full quality');
+  q.restore();
+  assert.equal(rfb.qualityLevel, 8);
+
+  for (let i = 0; i < 40; i++) noteRtt(150);
+  q.lower();
+  assert.equal(rfb.qualityLevel, 8, 'typing is untouched at 150ms');
+  q.noteMotion();
+  assert.equal(rfb.qualityLevel, 4, 'moderate drop at 150ms');
+  await sleep(350);
+  assert.equal(rfb.qualityLevel, 8);
+
+  for (let i = 0; i < 40; i++) noteRtt(50);
+  q.noteMotion();
+  assert.equal(rfb.qualityLevel, 8, 'a near viewer keeps full quality');
 });

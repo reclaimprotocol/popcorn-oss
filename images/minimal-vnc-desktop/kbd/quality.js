@@ -16,7 +16,10 @@
 // SHARE one savedQuality stash keyed by a reason set: quality is restored only
 // once BOTH reasons clear, so a scroll that settles mid-typing can't yank quality
 // back up under the keyboard, and a keyboard dismiss mid-scroll can't either.
-// Both levers are RTT-gated, so a fast link stays crisp.
+// Both levers are RTT-gated, so a fast link stays crisp. Motion starts earlier and
+// goes lower than typing: Xvnc re-sends every rect below level 9 at level 9 once it
+// has been still for ~50ms (TigerVNC EncodeManager lossless refresh), so a scrolled
+// picture sharpens itself when it stops.
 //
 // createQuality({ getRfb }) closes over a live accessor for the (reconnect-
 // swappable) RFB instance and the shared linkLatency() estimate.
@@ -26,6 +29,11 @@ import { dbg } from './diag.js';
 
 const LOW_QUALITY = 6;          // Preserve legibility while masking a slow link
 const SLOW_RTT_MS = 500;        // only degrade once the link is actually slow
+const MOTION_RTT_MS = 100;      // motion drops quality from here
+const MOTION_QUALITY = 4;       // JPEG 62, 4:2:2
+const MOTION_THIN_RTT_MS = 250; // ... and further from here, or on a thin downlink
+const MOTION_THIN_MBPS = 2;
+const MOTION_THIN_QUALITY = 2;  // JPEG 41, 4:2:0
 const MOTION_RESTORE_MS = 300;  // settle delay after the last forwarded scroll frame
 
 // Keep first paint at full fidelity. A framebuffer is a bitmap, so any JPEG loss
@@ -33,9 +41,23 @@ const MOTION_RESTORE_MS = 300;  // settle delay after the last forwarded scroll 
 export const COLD_QUALITY = 9;
 export const REFINE_IDLE_MS = 600;  // settle window before stepping up to sharp
 
+// Chromium's downlink estimate; undefined elsewhere, where RTT alone decides.
+function thinDownlink() {
+  try {
+    const mbps = navigator.connection && navigator.connection.downlink;
+    return mbps > 0 && mbps < MOTION_THIN_MBPS;
+  } catch (_) { return false; }
+}
+
+function motionQuality() {
+  const rtt = linkRtt();
+  if (rtt >= MOTION_THIN_RTT_MS || thinDownlink()) return MOTION_THIN_QUALITY;
+  return rtt >= MOTION_RTT_MS ? MOTION_QUALITY : null;
+}
+
 export function createQuality({ getRfb }) {
   let savedQuality = null;      // configured quality, stashed while lowered
-  const reasons = new Set();    // active lowerers: 'typing' and/or 'motion'
+  const reasons = new Map();    // active lowerers ('typing', 'motion') -> their level
   let motionTimer = null;
 
   // Refinement state. `sharp` is the quality the viewer configured (captured at
@@ -56,24 +78,27 @@ export function createQuality({ getRfb }) {
     try { rfb.qualityLevel = q; } catch (_) {}
   }
 
-  function lowerFor(reason) {
+  // `level` null means the link does not call for a drop.
+  function lowerFor(reason, level) {
     const rfb = getRfb();
-    if (!rfb) return;
-    if (linkRtt() < SLOW_RTT_MS) return;  // fast link: keep it crisp
-    reasons.add(reason);
-    if (savedQuality !== null) return;         // already lowered by another reason
+    if (!rfb || level === null || reasons.has(reason)) return;
     try {
       const cur = rfb.qualityLevel;
-      if (typeof cur !== 'number' || cur <= LOW_QUALITY) return; // nothing to gain
-      savedQuality = cur;
-      rfb.qualityLevel = LOW_QUALITY;
+      if (typeof cur !== 'number') return;
+      reasons.set(reason, level);
+      if (cur <= level) return; // nothing to gain
+      if (savedQuality === null) savedQuality = cur;
+      rfb.qualityLevel = level;
     } catch (_) { savedQuality = null; }
   }
 
   function restoreFor(reason) {
     reasons.delete(reason);
-    if (reasons.size > 0) return;              // another reason still holds it low
     if (savedQuality === null) return;
+    if (reasons.size > 0) {                    // another reason still holds it low
+      write(Math.min(savedQuality, ...reasons.values()));
+      return;
+    }
     const q = savedQuality;
     savedQuality = null;
     const rfb = getRfb();
@@ -112,7 +137,7 @@ export function createQuality({ getRfb }) {
     },
 
     // typing consumer — keyboard up on a slow link.
-    lower: () => lowerFor('typing'),
+    lower: () => lowerFor('typing', linkRtt() < SLOW_RTT_MS ? null : LOW_QUALITY),
     restore: () => restoreFor('typing'),
 
     // motion consumer — called on every forwarded scroll/drag frame (the /input
@@ -122,7 +147,7 @@ export function createQuality({ getRfb }) {
     // MOTION_RESTORE_MS after the finger stops — covering the fling tail.
     // restoreFor('motion') keeps quality low if typing still owns the stash.
     noteMotion() {
-      lowerFor('motion');
+      lowerFor('motion', motionQuality());
       if (motionTimer !== null) clearTimeout(motionTimer);
       motionTimer = setTimeout(() => { motionTimer = null; restoreFor('motion'); }, MOTION_RESTORE_MS);
     },
