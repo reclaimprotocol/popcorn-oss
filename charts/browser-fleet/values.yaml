@@ -72,6 +72,15 @@ sessionExtensions: {}
 imagePrepuller:
   enabled: false
   imagePullPolicy: IfNotPresent
+  # Roll the pre-puller to every node at once. Its containers only sleep, so
+  # replacing all of them together never touches a browser session, and new
+  # images land on all nodes in one pull time instead of one node at a time.
+  maxUnavailable: 100%
+  # Argo CD sync wave for the DaemonSet. Argo CD applies the Fleet in wave 0
+  # and waits for earlier waves to be healthy first, so -1 makes every node
+  # finish pulling a new image before new GameServers start. Set to "" to omit
+  # the annotation; plain Helm installs ignore it.
+  syncWave: "-1"
   nodeSelector: {}
   tolerations: []
   affinity: {}

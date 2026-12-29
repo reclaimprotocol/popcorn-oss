@@ -41,6 +41,8 @@ browserRuntimeAttestorImage: ghcr.io/reclaimprotocol/popcorn-oss/browser-runtime
 imagePrepuller:
   enabled: false
   imagePullPolicy: IfNotPresent
+  maxUnavailable: 100%
+  syncWave: "-1"
   nodeSelector: {}
   tolerations: []
   affinity: {}
